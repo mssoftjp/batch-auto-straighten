@@ -10,7 +10,7 @@ ZIP or DMG attached to a GitHub Release; see [RELEASING.md](RELEASING.md).
 src/
   lightroom/                 Lua plug-in code, strings and interface resources
     Resources/              Small, uncompressed PDF vector icons
-  native/                   Swift camera metadata and crop-preview helper
+  native/                   Swift camera metadata and crop-preview helper, C++ image-analysis port
   batch_auto_straighten/     Python image-analysis package and executable entry
     models/                 Runtime model used by that package
   installer/                Offline installation guide included in the DMG
