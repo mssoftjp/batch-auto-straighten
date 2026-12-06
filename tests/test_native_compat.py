@@ -79,3 +79,26 @@ def test_every_native_build_uses_the_same_minimum():
 def test_packaging_checks_native_compatibility():
     source = (ROOT / 'scripts/package-plugin.py').read_text()
     assert 'native_compat.check_bundle(bundle)' in source
+
+
+def test_rejects_static_libraries_built_for_a_newer_macos(tmp_path, monkeypatch):
+    # The linked helper records the linker's minimum, not that of its object code.
+    monkeypatch.setattr(native_compat, 'MACOS_MINIMUM', '15.0')
+    libraries = tmp_path / 'lib'
+    for name, minimum in (('current', '15.0'), ('newer', '26.0')):
+        source = tmp_path / f'{name}.c'
+        source.write_text(f'int {name}(void) {{ return 0; }}\n')
+        subprocess.run(['xcrun', 'clang', '-c', f'-mmacosx-version-min={minimum}',
+                        '-o', str(tmp_path / f'{name}.o'), str(source)], check=True)
+        (libraries / '3rdparty').mkdir(parents=True, exist_ok=True)
+        subprocess.run(['xcrun', 'libtool', '-static', '-o', str(libraries / '3rdparty' / f'lib{name}.a'),
+                        str(tmp_path / f'{name}.o')], check=True, capture_output=True)
+    with pytest.raises(ValueError) as error:
+        native_compat.check_static_libraries(libraries)
+    assert '3rdparty/libnewer.a: built for macOS 26.0' in str(error.value)
+    assert 'libcurrent' not in str(error.value)
+
+
+def test_helper_build_checks_the_opencv_libraries_first():
+    source = (ROOT / 'scripts/build-image-analysis-helper.py').read_text()
+    assert source.index('check_static_libraries(') < source.index("'--build'")

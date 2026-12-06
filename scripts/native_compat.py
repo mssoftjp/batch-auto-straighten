@@ -46,6 +46,10 @@ def _inspect(path):
     return minimums, loads
 
 
+def _too_new(minimums):
+    return [minimum for minimum in sorted(set(minimums)) if _version(minimum) > _version(MACOS_MINIMUM)]
+
+
 def problems(bundle):
     bundle = Path(bundle)
     found = []
@@ -54,9 +58,8 @@ def problems(bundle):
             continue
         relative = path.relative_to(bundle).as_posix()
         minimums, loads = _inspect(path)
-        for minimum in sorted(set(minimums)):
-            if _version(minimum) > _version(MACOS_MINIMUM):
-                found.append(f'{relative}: requires macOS {minimum}')
+        for minimum in _too_new(minimums):
+            found.append(f'{relative}: requires macOS {minimum}')
         for name in loads:
             if not name.startswith(_ALLOWED_LOAD_PREFIXES):
                 found.append(f'{relative}: loads {name}')
@@ -68,6 +71,19 @@ def check_bundle(bundle):
     if found:
         raise ValueError(f'Native code must load on macOS {MACOS_MINIMUM} using only '
                          'system libraries:\n' + '\n'.join(found))
+
+
+def check_static_libraries(directory):
+    """Reject static libraries whose object code targets a newer macOS.
+
+    A linked executable records the linker's minimum, so check_bundle cannot see
+    object code built for a newer macOS.
+    """
+    directory = Path(directory)
+    found = [f'{path.relative_to(directory).as_posix()}: built for macOS {minimum}'
+             for path in sorted(directory.rglob('*.a')) for minimum in _too_new(_inspect(path)[0])]
+    if found:
+        raise ValueError(f'Static libraries must target macOS {MACOS_MINIMUM}:\n' + '\n'.join(found))
 
 
 if __name__ == '__main__':

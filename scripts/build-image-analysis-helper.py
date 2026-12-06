@@ -14,7 +14,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from native_compat import MACOS_MINIMUM, check_bundle  # noqa: E402
+from native_compat import MACOS_MINIMUM, check_bundle, check_static_libraries  # noqa: E402
 OPENCV = ROOT / '.local/opencv-minimal/install/lib/cmake/opencv5'
 BUILD = ROOT / '.local/native/build'
 BIN = ROOT / '.local/native/bin'
@@ -51,6 +51,10 @@ def main():
     bundle = parser.parse_args().bundle
     if not (OPENCV / 'OpenCVConfig.cmake').is_file():
         raise SystemExit('Run scripts/build-minimal-opencv.py first')
+    try:
+        check_static_libraries(OPENCV.parents[1])
+    except ValueError as error:
+        raise SystemExit(f'{error}\nRebuild with scripts/build-minimal-opencv.py') from None
     cmake = Path(sys.executable).parent / 'cmake'
     subprocess.run([str(cmake), '-S', str(ROOT / 'src/native'), '-B', str(BUILD), '-G', 'Ninja',
                     *[f'-D{k}={v}' for k, v in cmake_options().items()]], check=True)

@@ -174,7 +174,10 @@ ad-hoc signatures the linker gives them.
 The package must load on the oldest supported macOS (`MACOS_MINIMUM` in
 `scripts/native_compat.py`). Both helpers and OpenCV are built for it. The
 packager checks every Mach-O file in the assembled bundle and stops if one
-requires a newer macOS or loads a library from outside the system.
+requires a newer macOS or loads a library from outside the system. A linked
+helper records only the linker's minimum, so the helper build first checks that
+the static OpenCV libraries were built for `MACOS_MINIMUM`. If it reports a newer
+macOS, rebuild OpenCV with `scripts/build-minimal-opencv.py`.
 `scripts/smoke-helpers.py --zip PATH` extracts a ZIP and runs each helper on a
 synthetic tilted scene using only the standard library; `--plugin PATH` takes an
 extracted plug-in instead.
