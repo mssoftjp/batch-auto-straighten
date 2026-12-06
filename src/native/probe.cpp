@@ -7,6 +7,7 @@
 #include <iostream>
 #include <string>
 
+#include "families.hpp"
 #include "geometry.hpp"
 #include "segments.hpp"
 
@@ -78,6 +79,15 @@ std::string geometry_stage(const GeometryEstimate& g) {
            ", \"x_span\": " + number(g.x_span) + ", \"reason\": " + quoted(g.reason) + "}";
 }
 
+std::string families_stage(const std::vector<Family>& families) {
+    std::string json;
+    for (const Family& f : families)
+        json += (json.empty() ? "" : ", ") + std::string("{\"vp\": ") +
+                array("<f8", {3}, f.vp.data(), sizeof f.vp) + ", \"weight\": " + number(f.weight) +
+                ", \"n\": " + std::to_string(f.n) + ", \"span\": " + number(f.span) + "}";
+    return "[" + json + "]";
+}
+
 std::string image_stage(const cv::Mat& image) {
     CV_Assert(image.type() == CV_8UC1 && image.isContinuous());
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
@@ -110,14 +120,15 @@ int main(int argc, char** argv) {
             const Detection detection = detect_segments(image);
             const int height = detection.image.rows, width = detection.image.cols;
             const PairSample vertical = vertical_pairs(detection.segments, height, width);
+            const PairSample horizontal = horizontal_pairs(detection.segments, height, width);
             std::cout << "{\"image\": " << quoted(argv[i])
                       << ", \"decode\": " << image_stage(image)
                       << ", \"resize\": " << image_stage(detection.image)
                       << ", \"segments\": " << segments_array(detection.segments)
                       << ", \"geometry_sample\": " << sample_stage(vertical)
-                      << ", \"features_sample\": "
-                      << sample_stage(horizontal_pairs(detection.segments, height, width))
+                      << ", \"features_sample\": " << sample_stage(horizontal)
                       << ", \"geometry\": " << geometry_stage(estimate_geometry(vertical, height, width))
+                      << ", \"families\": " << families_stage(horizontal_families(horizontal))
                       << "}\n";
         }
     } catch (const std::exception& error) {

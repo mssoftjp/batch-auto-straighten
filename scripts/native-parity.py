@@ -35,6 +35,7 @@ STAGES = {
     'geometry_sample': None,
     'features_sample': None,
     'geometry': 1e-10,
+    'families': 1e-10,
 }
 
 # Reference call sites of default_rng(0).choice(pairs, size, replace=False).
@@ -193,6 +194,25 @@ def geometry_stage(estimate):
     return record
 
 
+def families_stage(families):
+    return [{'vp': encode(f['vp']), 'weight': encode(f['weight']), 'n': f['n'],
+             'span': encode(f['span'])} for f in families]
+
+
+def align_signs(expected, actual, flips):
+    """Flip each native vanishing point to the reference's sign, which LAPACK chooses."""
+    if not (isinstance(expected, list) and isinstance(actual, list)):
+        return actual
+    aligned = []
+    for e, a in zip(expected, actual):
+        a = dict(a)
+        if isinstance(a.get('vp'), dict) and np.dot(decode(e['vp']), decode(a['vp'])) < 0:
+            a['vp'] = encode(-decode(a['vp']))
+            flips.append(a)
+        aligned.append(a)
+    return aligned + actual[len(expected):]
+
+
 def image_stage(image):
     return {'height': image.shape[0], 'width': image.shape[1],
             'sha256': hashlib.sha256(np.ascontiguousarray(image).tobytes()).hexdigest()}
@@ -207,7 +227,8 @@ def reference(path):
             'segments': encode(lines),
             'geometry_sample': geometry_sample(lines, work.shape),
             'features_sample': features_sample(image),
-            'geometry': geometry_stage(image_geometry.estimate_segments(lines, work.shape))}
+            'geometry': geometry_stage(image_geometry.estimate_segments(lines, work.shape)),
+            'families': families_stage(image_features.horizontal_families(image))}
 
 
 def run_probe(probe, paths):
@@ -241,6 +262,12 @@ def differences(where, expected, actual, tolerance, worst=None):
             i = int(np.flatnonzero(differ)[0])
             yield (f'{where}: {int(differ.sum())} of {a.size} differ; '
                    f'first at flat index {i}: {a[i]!r} != {b[i]!r}')
+    elif isinstance(expected, list):
+        if not isinstance(actual, list) or len(expected) != len(actual):
+            yield f'{where}: {len(expected)} items != {actual if actual is None else len(actual)}'
+            return
+        for i, (e, a) in enumerate(zip(expected, actual)):
+            yield from differences(f'{where}[{i}]', e, a, tolerance, worst)
     elif isinstance(expected, dict):
         if not isinstance(actual, dict) or expected.keys() != actual.keys():
             yield f'{where}: keys {sorted(expected)} != {sorted(actual or {})}'
@@ -313,7 +340,7 @@ def main():
           f' NumPy {np.__version__}')
     print(f'{"image":<22} {"decoded":>9} {"work":>9} {"segs":>6}  '
           f'{"vert":>5} {"pairs":>8} {"geometry":<12}  {"horiz":>5} {"pairs":>8} {"features":<12}')
-    failures, reached, worst = [], {}, {stage: [0.0] for stage in STAGES}
+    failures, reached, worst, flips = [], {}, {stage: [0.0] for stage in STAGES}, []
     for record in expected:
         print(summary_row(record))
         for branch in branches(record):
@@ -323,12 +350,14 @@ def main():
             if probe is None or stage not in probe:
                 failures.append(f'{record["image"]}: {stage}: missing from probe output')
                 continue
-            for difference in differences(stage, record[stage], probe[stage], tolerance,
-                                          worst[stage]):
+            value = (align_signs(record[stage], probe[stage], flips) if stage == 'families'
+                     else probe[stage])
+            for difference in differences(stage, record[stage], value, tolerance, worst[stage]):
                 failures.append(f'{record["image"]}: {difference}')
     print('\nlargest float difference per stage (tolerance):')
     for stage, tolerance in STAGES.items():
         print(f'  {stage:<22} {worst[stage][0]:.3g} ({"exact" if tolerance is None else tolerance})')
+    print(f'vanishing points compared after a sign flip: {len(flips)}')
     print('\nbranches:')
     for branch in BRANCHES:
         print(f'  {branch:<22} {", ".join(reached.get(branch, [])) or "NOT REACHED"}')

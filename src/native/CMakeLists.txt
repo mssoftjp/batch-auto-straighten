@@ -19,7 +19,7 @@ add_custom_command(
             ${REFERENCE}/image_features.py ${REFERENCE}/image_geometry.py
     VERBATIM)
 
-add_library(image-analysis STATIC segments.cpp rng.cpp geometry.cpp linalg.cpp
+add_library(image-analysis STATIC segments.cpp rng.cpp geometry.cpp families.cpp linalg.cpp
             ${GENERATED}/model.hpp)
 target_include_directories(image-analysis PUBLIC ${GENERATED})
 target_include_directories(image-analysis SYSTEM PUBLIC ${OpenCV_INCLUDE_DIRS})
