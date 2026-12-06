@@ -740,7 +740,7 @@ def main():
     if not Path(cv2.__file__).resolve().is_relative_to(MINIMAL_CV.resolve()):
         raise SystemExit('Run scripts/build-minimal-opencv.py first')
     if not (args.probe.is_file() and args.helper.is_file()):
-        raise SystemExit('Run scripts/build-native-probe.py first')
+        raise SystemExit('Run scripts/build-image-analysis-helper.py first')
     paths = generate_corpus(args.output / 'corpus')
     expected = [reference(path) for path in paths]
     actual = run_probe(args.probe, paths)

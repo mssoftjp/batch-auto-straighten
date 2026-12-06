@@ -1,6 +1,5 @@
 """Assemble the local development plug-in from public source files."""
 from pathlib import Path
-import os
 import shutil
 import subprocess
 import sys
@@ -10,6 +9,19 @@ from release_privacy import ignored_source_files
 ROOT = Path(__file__).resolve().parents[1]
 LIGHTROOM_SOURCE = ROOT / 'src/lightroom'
 DEVELOPMENT_BUNDLE = ROOT / '.local/development/BatchAutoStraighten.lrdevplugin'
+
+
+def prepare_build_directory(path):
+    """Remove stale build products without replacing the watched directory itself."""
+    path.mkdir(parents=True, exist_ok=True)
+    for child in path.iterdir():
+        # macOS may recreate this while an Open panel is displaying the folder.
+        if child.name == '.DS_Store':
+            continue
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
 
 
 def copy_lightroom_sources(bundle):
@@ -33,12 +45,12 @@ def copy_lightroom_sources(bundle):
 
 
 def main():
+    prepare_build_directory(DEVELOPMENT_BUNDLE)
     copy_lightroom_sources(DEVELOPMENT_BUNDLE)
     for name in ('LICENSE', 'NOTICE', 'README.md'):
         shutil.copy2(ROOT / name, DEVELOPMENT_BUNDLE / name)
-    env = dict(os.environ, PYTHONPATH=str(ROOT / 'src'))
     subprocess.run([sys.executable, str(ROOT / 'scripts/build-image-analysis-helper.py'),
-                    str(DEVELOPMENT_BUNDLE)], check=True, env=env)
+                    str(DEVELOPMENT_BUNDLE)], check=True)
     subprocess.run(['bash', str(ROOT / 'scripts/build-horizon-helper.sh'),
                     str(DEVELOPMENT_BUNDLE)], check=True)
     print(f'Development plug-in: {DEVELOPMENT_BUNDLE}')

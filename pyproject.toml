@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "batch-auto-straighten"
 version = "0.18.8"
-description = "Local image-analysis runtime for the Batch Auto Straighten Lightroom Classic plug-in"
+description = "Reference image analysis and build tools for the Batch Auto Straighten Lightroom Classic plug-in"
 readme = "README.md"
 requires-python = ">=3.12"
 license = {file = "LICENSE"}
@@ -16,7 +16,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest==9.1.1"]
-package = ["pyinstaller==6.22.3", "cmake==4.4.3", "ninja==1.13.2"]
+package = ["cmake==4.4.3", "ninja==1.13.2"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}

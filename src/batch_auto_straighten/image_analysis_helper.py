@@ -1,15 +1,10 @@
-"""Bounded JSON adapter from local image analysis to Lightroom Classic."""
+"""Reference payload of the native image-analysis helper, which Lightroom runs."""
 from __future__ import annotations
 
-import argparse
-import json
 from pathlib import Path
-import signal
-import tempfile
 from time import perf_counter
 
 SCHEMA = "batch-auto-straighten.horizon.v2"
-PROCESS_LIMIT_SECONDS = 15
 # Weak vanishing-point fits must agree with the robust vertical-line center.
 # Two degrees is a conservative disagreement bound, not a desired output angle.
 WEAK_GEOMETRY_MAX_MEDIAN_DISAGREEMENT_DEG = 2.0
@@ -56,35 +51,3 @@ def analyze(photo_id: str, image: Path) -> dict:
     payload["timing"] = timing
     return payload
 
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bundle", type=Path, required=True)
-    parser.add_argument("--id", required=True)
-    parser.add_argument("--image", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
-    model = args.bundle / "models/image-analysis-v1.json"
-    if args.output.resolve() in (args.image.resolve(), model.resolve(),
-                                (args.bundle / "python/runtime.json").resolve()):
-        raise ValueError("Output must not overwrite an input")
-    signal.alarm(PROCESS_LIMIT_SECONDS)
-    try:
-        result = analyze(args.id, args.image)
-        text = json.dumps(result, allow_nan=False) + "\n"
-        # Exclusive creation avoids overwriting an input or following a link.
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
-                                         dir=args.output.parent, delete=False) as stream:
-            temp = Path(stream.name)
-            try:
-                stream.write(text)
-                stream.close()
-                temp.replace(args.output)
-            finally:
-                temp.unlink(missing_ok=True)
-    finally:
-        signal.alarm(0)
-
-
-if __name__ == "__main__":
-    main()

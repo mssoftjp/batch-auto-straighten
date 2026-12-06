@@ -2,7 +2,7 @@
 
 Run this workflow from this development repository, using Python 3.12+ in its
 packaging environment (`.venv`). First install the project's package and dev
-dependencies and build the minimal OpenCV runtime as described in
+dependencies and build the minimal OpenCV as described in
 [DEVELOPMENT.md](DEVELOPMENT.md#build-and-test). You also need the Xcode
 command line tools, a valid Developer ID Application identity with its private
 key in Keychain, and a checkout of the shared `apple-developer-tools`. Lua tests
@@ -11,9 +11,12 @@ incompatible.
 
 Building and signing happen in this repository. The shared tools handle ZIP/DMG
 signature verification, helper tests with synthetic images, submission to Apple
-and final ticket verification. The entry point works from any current directory
-and supports paths with spaces. The Team ID and signing identity must be
-specified explicitly.
+and final ticket verification. Their `examples/batch-auto-straighten/release.py`
+must expect the native layout: `bin/horizon-helper` and
+`bin/image-analysis-helper` are the only executables, and the plug-in has no
+`python/` or `models/` directory. The entry point works from any current
+directory and supports paths with spaces. The Team ID and signing identity must
+be specified explicitly.
 
 ```sh
 export MAC_RELEASE_TOOLS_ROOT=/path/to/apple-developer-tools
@@ -24,9 +27,10 @@ export MAC_RELEASE_NOTARY_PROFILE=mac-release
   --team-id TEAM_ID --signing-identity 'SIGNING_IDENTITY' --output out/releases/zip-candidate
 ```
 
-`prepare` requires a clean worktree and checks version consistency. It builds and
-signs into isolated directories, then re-extracts the ZIP to check native
-signatures and the helpers. It never submits anything to Apple. On success,
+`prepare` requires a clean worktree and checks version consistency. It builds
+into isolated directories and signs both helpers with the Developer ID identity,
+the hardened runtime and a secure timestamp. It then re-extracts the ZIP to check
+native signatures and the helpers. It never submits anything to Apple. On success,
 `prepared.json` binds the source commit, version, Team and ZIP SHA-256; keep this
 receipt with the package. Existing output directories are never overwritten.
 Keep failed outputs for diagnosis and choose a new directory for the next build.

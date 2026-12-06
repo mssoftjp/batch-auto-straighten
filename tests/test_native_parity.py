@@ -1,7 +1,7 @@
 """The native probe reproduces the Python reference stage by stage.
 
-Needs the minimal OpenCV from scripts/build-minimal-opencv.py, which CI's test
-job does not build; without it these tests are skipped.
+Needs the minimal OpenCV from scripts/build-minimal-opencv.py, which only the
+unsigned packaging workflow builds in CI; without it these tests are skipped.
 """
 from functools import cache
 from pathlib import Path
@@ -22,7 +22,7 @@ pytestmark = pytest.mark.skipif(not OPENCV.is_file(),
 
 @cache
 def _probe():
-    result = subprocess.run([sys.executable, str(ROOT / 'scripts/build-native-probe.py')],
+    result = subprocess.run([sys.executable, str(ROOT / 'scripts/build-image-analysis-helper.py')],
                             check=True, capture_output=True, text=True, cwd=ROOT)
     return Path(result.stdout.splitlines()[-1])
 

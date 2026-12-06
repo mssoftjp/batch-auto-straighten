@@ -34,6 +34,14 @@ def test_unsigned_workflow_cannot_publish_a_release():
     assert "actions/attest@" not in workflow
 
 
+def test_unsigned_workflow_builds_opencv_before_the_tests():
+    workflow = (ROOT / ".github/workflows/release.yml").read_text()
+    # Without the minimal OpenCV, the native helper and parity tests skip.
+    assert workflow.index("build-minimal-opencv.py") < workflow.index("python -m pytest")
+    assert workflow.index("python -m pytest") < workflow.index("package-plugin.py")
+    assert "pyinstaller" not in workflow.lower()
+
+
 def test_ci_covers_every_lua_test_and_publication_boundary():
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
     assert "tests/*.lua" in workflow

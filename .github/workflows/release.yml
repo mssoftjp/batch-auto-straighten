@@ -44,14 +44,15 @@ jobs:
           tar -xzf "$RUNNER_TEMP/lua-5.1.5.tar.gz" -C "$RUNNER_TEMP"
           make -C "$RUNNER_TEMP/lua-5.1.5" generic
           echo "$RUNNER_TEMP/lua-5.1.5/src" >> "$GITHUB_PATH"
+      # Before the tests, so the native helper and parity tests run instead of skipping.
+      - name: Build the pinned minimal OpenCV
+        run: python scripts/build-minimal-opencv.py
       - name: Run the release test suite
         run: |
           python -m pytest
           for test_file in tests/*.lua; do
             lua "$test_file"
           done
-      - name: Build the pinned image runtime
-        run: python scripts/build-minimal-opencv.py
       - name: Build the distribution archive
         run: python scripts/package-plugin.py
       - name: Create SHA-256 manifest

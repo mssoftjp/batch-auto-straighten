@@ -10,9 +10,9 @@ ZIP or DMG attached to a GitHub Release; see [RELEASING.md](RELEASING.md).
 src/
   lightroom/                 Lua plug-in code, strings and interface resources
     Resources/              Small, uncompressed PDF vector icons
-  native/                   Swift camera metadata and crop-preview helper, C++ image-analysis port
-  batch_auto_straighten/     Python image-analysis package and executable entry
-    models/                 Runtime model used by that package
+  native/                   Swift camera metadata and crop-preview helper, C++ image-analysis helper
+  batch_auto_straighten/     Python reference image analysis, for development and tests
+    models/                 Model, compiled into the C++ helper
   installer/                Offline installation guide included in the DMG
 scripts/                    Build, version, release and publication tools
 tests/                      Python, Lua and native regression tests
@@ -30,15 +30,16 @@ setup.cfg                   Python intermediate build directory
 ```
 
 `src/` contains the product code and resources that become part of the plug-in
-or installer, including the Swift helper. The executable entry point lives with
-the Python runtime, and the installation HTML lives with the installer rather
-than with the build scripts.
+or installer, including both native helpers. The installation HTML lives with
+the installer rather than with the build scripts.
 
 `batch_auto_straighten/` is the Python import package, not a redundant copy of
-the repository name. Imports, tests, the editable install and the bundled runtime
-all use this name. Keeping this boundary keeps Python modules out of the
-directories that hold Lua and Swift files. Package discovery is restricted to
-this Python package.
+the repository name. It is the reference that the C++ image-analysis helper is
+checked against, and its model is the source of the helper's coefficients; no
+Python ships in the plug-in. Imports, tests and the editable install use this
+name. Keeping this boundary keeps Python modules out of the directories that
+hold Lua and native files. Package discovery is restricted to this Python
+package.
 
 `scripts/` runs on the developer's machine or in CI to build and check products,
 and `tests/` verifies them; neither is runtime code. `docs/` describes development
@@ -47,9 +48,8 @@ and release operations. Files at the root stay easy for users and tools to find.
 The license files serve three different purposes: `LICENSE` covers the original
 work, `NOTICE` lists third-party origins and license references, and `licenses/`
 stores third-party license texts. Release packaging also adds the license texts
-collected from the Python, NumPy, OpenCV and PyInstaller installations it
-actually uses. See `NOTICE` for the paths in the source repository and in the
-package.
+of the OpenCV build that the image-analysis helper links statically. See
+`NOTICE` for the paths in the source repository and in the package.
 
 ## Runtime responsibilities
 
@@ -103,8 +103,9 @@ source bytes.
 
 | Location | Purpose |
 |---|---|
-| `.local/development/BatchAutoStraighten.lrdevplugin/` | Generated development plug-in using the local Python environment. |
-| `.local/package-build/` | Default unsigned packaging work and frozen runtime. |
+| `.local/development/BatchAutoStraighten.lrdevplugin/` | Generated development plug-in. |
+| `.local/native/` | Native image-analysis build, the helper and the parity probe. |
+| `.local/package-build/` | Default unsigned packaging work. |
 | `.local/python-build/` | Python wheel build intermediates. |
 | `.local/` (other subdirectories) | Local dependency builds, caches and private development material. |
 | `.venv/` | Local Python environment. |
@@ -150,43 +151,37 @@ for the Lua tests.
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -e '.[dev,package]'
+.venv/bin/python scripts/build-minimal-opencv.py
 .venv/bin/python scripts/build_plugin.py
 ```
 
-To assemble a self-contained test ZIP, first build the minimal OpenCV runtime:
+The OpenCV build downloads its pinned source archive if it is not already cached
+and builds static libraries for the image-analysis helper, plus Python bindings
+for the reference. Rebuild it after changing the Python version. `build_plugin.py`
+empties the development plug-in folder, copies the Lua sources and builds both
+native helpers into its `bin/`.
+
+To assemble a self-contained test ZIP:
 
 ```sh
-.venv/bin/python scripts/build-minimal-opencv.py
 .venv/bin/python scripts/package-plugin.py
 ```
 
-The OpenCV build downloads its pinned source archive if it is not already cached.
 The packager writes to `out/unsigned/` by default and keeps its temporary work
-under `.local/package-build/`.
+under `.local/package-build/`. Without `--signing-identity`, the helpers keep the
+ad-hoc signatures the linker gives them.
 
 The package must load on the oldest supported macOS (`MACOS_MINIMUM` in
-`scripts/native_compat.py`). The Swift helper and OpenCV are built for it, but the
-Python runtime is copied from the environment that runs the packager. Homebrew's
-Python is built for the Mac it was installed on, so after a macOS upgrade it can
-require that newer macOS. The packager checks every Mach-O file in the assembled
-bundle and stops if one requires a newer macOS or loads a library from outside the
-bundle and the system. Use a Python built for an older macOS, such as the
-python-build-standalone builds that `uv` installs:
-
-```sh
-uv venv --python 3.14 .venv
-uv pip install --python .venv/bin/python -e '.[dev,package]'
-```
-
-Rebuild the OpenCV runtime after changing the Python environment.
+`scripts/native_compat.py`). Both helpers and OpenCV are built for it. The
+packager checks every Mach-O file in the assembled bundle and stops if one
+requires a newer macOS or loads a library from outside the bundle and the system.
 `scripts/smoke-helpers.py --zip PATH` extracts a ZIP and runs each helper once on a
 synthetic image using only the standard library.
 
 In Lightroom Classic's Plug-in Manager, add
 `.local/development/BatchAutoStraighten.lrdevplugin`. After editing source, build
 again and reload that same copy. Quit Lightroom or let any active plug-in run
-finish before rebuilding. This copy uses the Python environment that ran the
-build and is for local development only.
+finish before rebuilding. This copy is for local development only.
 
 ```sh
 .venv/bin/python scripts/manage-version.py --check
@@ -196,10 +191,9 @@ for test_file in tests/*.lua; do
 done
 ```
 
-Tests generate helper runtimes under `.local/` and do not write binaries into
-`src/`. The Lua suite runs the real runtime modules against a mocked SDK,
-covering cancellation, concurrent edits, delayed saves, RAW/HEIF matching and
-recovery. The Python tests cover the native helpers, image analysis, assembly and
+Tests build the helpers under `.local/` and do not write binaries into `src/`.
+The Lua suite runs the real runtime modules against a mocked SDK, covering
+cancellation, concurrent edits, delayed saves, RAW/HEIF matching and recovery. The Python tests cover the native helpers, image analysis, assembly and
 release tools, and also check module inclusion and translation completeness.
 
 Follow [COPY_STYLE.md](COPY_STYLE.md) when editing UI text. Keep `LOC` text,
@@ -220,12 +214,14 @@ reference:
 
 ```sh
 .venv/bin/python scripts/build-minimal-opencv.py
-.venv/bin/python scripts/build-native-probe.py
+.venv/bin/python scripts/build-image-analysis-helper.py
 .venv/bin/python scripts/native-parity.py
 ```
 
-`build-native-probe.py` links the static OpenCV through its CMake package files
-and writes both programs to `.local/native/bin/`. The build first runs
+`build-image-analysis-helper.py` links the static OpenCV through its CMake
+package files and writes both programs to `.local/native/bin/`. Given a plug-in
+bundle, as `build_plugin.py` and `package-plugin.py` do, it also copies the
+helper to the bundle's `bin/`. The build first runs
 `scripts/generate-native-model.py`, which applies the checks of `load_model` to
 `src/batch_auto_straighten/models/image-analysis-v1.json` and writes its
 coefficients and `geometry_config` to `.local/native/build/generated/model.hpp`.

@@ -18,48 +18,39 @@ The Foveon RESTRICTED functions are not used or included.
 
 NumPy random sampling port
 --------------------------
-File: src/native/rng.cpp (SeedSequence, PCG64 and Generator.choice from NumPy 2.5.3)
+File: src/native/rng.cpp (SeedSequence, PCG64 and Generator.choice from NumPy 2.5.3),
+compiled into bin/image-analysis-helper in the plug-in package
 Source: https://github.com/numpy/numpy/tree/v2.5.3/numpy/random
 License: SeedSequence and PCG64 MIT; numpy.random NCSA or BSD 3-Clause;
 NumPy BSD 3-Clause
 Copyright (c) 2015 Melissa E. O'Neill; Copyright 2014 Melissa O'Neill;
 Copyright 2015 Robert Kern; Copyright (c) 2019 Kevin Sheppard;
 Copyright (c) 2005-2025, NumPy Developers
-Notice: licenses/numpy-random-LICENSE.txt
+Notice: licenses/numpy-random-LICENSE.txt, in this repository and in the plug-in package
 
-Runtime dependencies
---------------------
-These dependencies are not bundled in the source distribution. The macOS
-.lrplugin package includes Python, NumPy, image-only OpenCV and the PyInstaller
-bootloader. Their license texts are included in its licenses/ directory.
-OpenCV is built from unmodified 5.0.0 sources with JPEG, PNG and zlib support;
-FFmpeg and its video codec dependencies are not included.
+OpenCV 5.0.0 in the image-analysis helper
+-----------------------------------------
+OpenCV is not bundled in the source distribution. In the macOS .lrplugin
+package, bin/image-analysis-helper statically links image-only OpenCV, built
+from unmodified 5.0.0 sources with JPEG, PNG and zlib support; FFmpeg and video
+codecs are not included. The package's licenses/ directory holds the license
+texts of these components.
 
 OpenCV: Apache License 2.0 — https://opencv.org/license/
-NumPy: BSD 3-Clause — https://numpy.org/doc/stable/license.html
-Python: Python Software Foundation License — https://docs.python.org/3/license.html
-PyInstaller: GPL with bootloader distribution exception — https://pyinstaller.org/en/stable/license.html
+Carotene (OpenCV's Arm optimizations): BSD 3-Clause; Copyright NVIDIA Corporation.
+Berkeley SoftFloat 3c (in OpenCV core): BSD 3-Clause; Copyright The Regents of
+the University of California.
 libjpeg-turbo: IJG and BSD-style licenses. This software is based in part on
 the work of the Independent JPEG Group.
 libpng: PNG Reference Library License; zlib: zlib License.
 Intel ITT headers: BSD 3-Clause (notice included with OpenCV licenses).
 
-Python native runtime dependencies
-----------------------------------
-The bundled Python runtime may also include these native libraries:
-
-Zstandard (libzstd): BSD 3-Clause
-Source: https://github.com/facebook/zstd/tree/v1.5.7
-Notice: licenses/native-runtime/zstandard-LICENSE.txt in the plug-in package;
-licenses/zstandard-LICENSE.txt in this source repository.
-
-mpdecimal (libmpdec): BSD 2-Clause
-Source: https://www.bytereef.org/mpdecimal/
-Notice: licenses/native-runtime/mpdecimal-COPYRIGHT.txt in the plug-in package;
-licenses/mpdecimal-COPYRIGHT.txt in this source repository.
-
-These notices are copied unmodified from Zstandard 1.5.7 and mpdecimal 4.0.1.
-Review them when updating the Python runtime or its native dependencies.
+macOS system libraries
+----------------------
+The helpers load only libraries that are part of macOS and are not bundled:
+libSystem, libc++ and the Accelerate framework (BLAS and LAPACK) for
+image-analysis-helper; Foundation, CoreGraphics, ImageIO and the Swift runtime
+for horizon-helper.
 
 The development environment uses opencv-python-headless packaging (MIT):
 https://github.com/opencv/opencv-python/blob/master/LICENSE.txt

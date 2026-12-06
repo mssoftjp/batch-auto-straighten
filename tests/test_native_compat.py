@@ -58,7 +58,7 @@ def test_every_native_build_uses_the_same_minimum():
     spec.loader.exec_module(builder)
     options = builder.cmake_options(Path('/install'))
     assert options['CMAKE_OSX_DEPLOYMENT_TARGET'] == native_compat.MACOS_MINIMUM
-    spec = importlib.util.spec_from_file_location('probe_build', ROOT / 'scripts/build-native-probe.py')
+    spec = importlib.util.spec_from_file_location('helper_build', ROOT / 'scripts/build-image-analysis-helper.py')
     builder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(builder)
     assert builder.cmake_options()['CMAKE_OSX_DEPLOYMENT_TARGET'] == native_compat.MACOS_MINIMUM

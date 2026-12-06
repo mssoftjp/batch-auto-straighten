@@ -128,12 +128,23 @@ def test_prefix_map_flag_survives_cmake_compiler_command(tmp_path, directory):
 
 def test_signing_requires_a_developer_id_identity():
     packager = _load_packager()
-    assert packager.signing_options(None) == []
-    identity = 'Developer ID Application: Example'
-    assert packager.signing_options(identity) == ['--codesign-identity', identity]
+    packager.check_signing_identity(None)
+    packager.check_signing_identity('Developer ID Application: Example')
+    packager.check_signing_identity('A' * 40)
     for bad in ('', '-', 'Apple Development: Example'):
         with pytest.raises(ValueError, match='Developer ID'):
-            packager.signing_options(bad)
+            packager.check_signing_identity(bad)
+
+
+def test_both_helpers_are_signed_with_hardened_runtime_and_a_timestamp(tmp_path, monkeypatch):
+    packager = _load_packager()
+    calls = []
+    monkeypatch.setattr(packager, 'run', lambda *args: calls.append([str(arg) for arg in args]))
+    packager.sign_helpers(tmp_path, 'Developer ID Application: Example')
+    assert calls == [['/usr/bin/codesign', '--force', '--sign', 'Developer ID Application: Example',
+                      '--timestamp', '--options', 'runtime', '--identifier',
+                      f'jp.mssoft.lightroom.batchautostraighten.{name}', str(tmp_path / 'bin' / name)]
+                     for name in ('horizon-helper', 'image-analysis-helper')]
 
 
 def test_signed_build_requires_isolated_output_before_importing_dependencies(tmp_path, monkeypatch):

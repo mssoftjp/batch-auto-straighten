@@ -1,12 +1,13 @@
 """The native image-analysis helper keeps the contract Lightroom relies on.
 
-Needs the minimal OpenCV from scripts/build-minimal-opencv.py, which CI's test
-job does not build; without it these tests are skipped.
+Needs the minimal OpenCV from scripts/build-minimal-opencv.py, which only the
+unsigned packaging workflow builds in CI; without it these tests are skipped.
 """
 from functools import cache
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -36,7 +37,7 @@ print(payload.kind, payload.residual_degrees)
 
 @cache
 def _helper():
-    subprocess.run([sys.executable, str(ROOT / 'scripts/build-native-probe.py')],
+    subprocess.run([sys.executable, str(ROOT / 'scripts/build-image-analysis-helper.py')],
                    check=True, capture_output=True, text=True, cwd=ROOT)
     return HELPER
 
@@ -67,7 +68,9 @@ def _run(image, output, photo_id='42', **kwargs):
 def _lua_accepts(output, photo_id='42'):
     script = output.with_name('decode.lua')
     script.write_text(LUA_DECODE)
-    result = subprocess.run(['luajit', str(script), str(ROOT / 'src/lightroom'), str(output), photo_id],
+    # CI provides Lua 5.1 as lua; development machines usually have LuaJIT.
+    lua = shutil.which('luajit') or shutil.which('lua')
+    result = subprocess.run([lua, str(script), str(ROOT / 'src/lightroom'), str(output), photo_id],
                             capture_output=True, text=True)
     script.unlink()
     assert result.returncode == 0, result.stderr
@@ -82,6 +85,15 @@ def test_helper_is_self_contained_and_loads_on_the_minimum_macos():
     assert f'minos {MACOS_MINIMUM}' in ' '.join(subprocess.run(
         ['otool', '-l', str(_helper())], check=True, capture_output=True, text=True).stdout.split())
     assert b'/Users/' not in _helper().read_bytes()
+
+
+def test_the_build_places_the_helper_in_a_plugin_bundle(tmp_path):
+    bundle = tmp_path / 'Plugin.lrplugin'
+    subprocess.run([sys.executable, str(ROOT / 'scripts/build-image-analysis-helper.py'), str(bundle)],
+                   check=True, capture_output=True, cwd=ROOT)
+    placed = bundle / 'bin/image-analysis-helper'
+    assert placed.read_bytes() == _helper().read_bytes()
+    assert os.access(placed, os.X_OK)
 
 
 @pytest.mark.parametrize('tilt', [1.0, -2.0])
