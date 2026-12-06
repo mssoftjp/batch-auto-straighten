@@ -15,6 +15,7 @@ import sysconfig
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from release_privacy import check_bundle
+import native_compat
 from build_plugin import LIGHTROOM_SOURCE, copy_lightroom_sources
 MINIMAL_CV = ROOT / '.local/opencv-minimal/install/python'
 PLUGIN_STEM = 'BatchAutoStraighten'
@@ -115,11 +116,12 @@ def main():
         '--hidden-import=cv2', '--hidden-import=numpy', *signing,
         ROOT / 'src/batch_auto_straighten/entry.py', env=env, cwd=ROOT)
     shutil.copytree(work / 'frozen/image-analysis-runtime', bundle / 'bin/image-analysis-runtime', symlinks=True)
-    if signing:
+    framework = bundle / 'bin/image-analysis-runtime/_internal/Python.framework'
+    if signing and framework.exists():
         # PyInstaller collects the framework resources after signing the Python
         # binary. Seal the assembled framework so strict resource validation passes.
         run('/usr/bin/codesign', '--force', '--sign', args.signing_identity, '--timestamp',
-            '--options', 'runtime', bundle / 'bin/image-analysis-runtime/_internal/Python.framework')
+            '--options', 'runtime', framework)
     launcher = bundle / 'bin/image-analysis-helper'
     launcher.write_text('#!/bin/sh\nset -eu\n'
                         'HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
@@ -153,6 +155,7 @@ def main():
         shutil.copy2(cv_source / name, target)
     # Validate assembled bytes, not just source or Git ignore rules.
     check_bundle(bundle)
+    native_compat.check_bundle(bundle)
     output.mkdir(parents=True, exist_ok=True)
     archive = output / distribution_archive_name(version, arch)
     run('ditto', '-c', '-k', '--keepParent', '--norsrc', '--noextattr', bundle, archive)

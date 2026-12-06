@@ -164,6 +164,22 @@ The OpenCV build downloads its pinned source archive if it is not already cached
 The packager writes to `out/unsigned/` by default and keeps its temporary work
 under `.local/package-build/`.
 
+The package must load on the oldest supported macOS (`MACOS_MINIMUM` in
+`scripts/native_compat.py`). The Swift helper and OpenCV are built for it, but the
+Python runtime is copied from the environment that runs the packager. Homebrew's
+Python is built for the Mac it was installed on, so after a macOS upgrade it can
+require that newer macOS. The packager checks every Mach-O file in the assembled
+bundle and stops if one requires a newer macOS or loads a library from outside the
+bundle and the system. Use a Python built for an older macOS, such as the
+python-build-standalone builds that `uv` installs:
+
+```sh
+uv venv --python 3.14 .venv
+uv pip install --python .venv/bin/python -e '.[dev,package]'
+```
+
+Rebuild the OpenCV runtime after changing the Python environment.
+
 In Lightroom Classic's Plug-in Manager, add
 `.local/development/BatchAutoStraighten.lrdevplugin`. After editing source, build
 again and reload that same copy. Quit Lightroom or let any active plug-in run

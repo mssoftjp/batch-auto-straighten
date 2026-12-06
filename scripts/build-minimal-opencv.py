@@ -9,6 +9,8 @@ import tarfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+from native_compat import MACOS_MINIMUM  # noqa: E402
 VERSION = '5.0.0'
 SHA256 = 'b0528f5a1d379d59d4701cb28c36e22214cc51cf64594e5b56f2d3e6c0233095'
 
@@ -16,6 +18,40 @@ SHA256 = 'b0528f5a1d379d59d4701cb28c36e22214cc51cf64594e5b56f2d3e6c0233095'
 def prefix_map_flag(root):
     # CMake reparses this string when producing shell compiler commands.
     return "-ffile-prefix-map=" + shlex.quote(f"{root}=/build/batch-auto-straighten")
+
+
+def scrub_build_info(text):
+    """Replace developer paths that CMake records in OpenCV's build information."""
+    python = Path(sys.base_prefix)
+    for path, neutral in ((ROOT, '/build/batch-auto-straighten'),
+                          (python.resolve(), '/build/python'), (python, '/build/python')):
+        text = text.replace(str(path), neutral)
+    return text
+
+
+def cmake_options(install):
+    ninja = Path(sys.executable).parent / 'ninja'
+    options = {
+        'CMAKE_BUILD_TYPE': 'Release', 'CMAKE_POLICY_VERSION_MINIMUM': '3.5',
+        # Without this, the build machine's macOS becomes the minimum.
+        'CMAKE_OSX_DEPLOYMENT_TARGET': MACOS_MINIMUM,
+        'CMAKE_MAKE_PROGRAM': ninja, 'CMAKE_INSTALL_PREFIX': install,
+        'CMAKE_C_FLAGS': prefix_map_flag(ROOT),
+        'CMAKE_CXX_FLAGS': prefix_map_flag(ROOT),
+        'BUILD_LIST': 'core,imgproc,imgcodecs,python3',
+        'PYTHON3_EXECUTABLE': sys.executable,
+        'PYTHON3_PACKAGES_PATH': install / 'python',
+    }
+    for name in ('SHARED_LIBS', 'TESTS', 'PERF_TESTS', 'EXAMPLES', 'JAVA', 'opencv_apps'):
+        options['BUILD_' + name] = 'OFF'
+    for name in ('ZLIB', 'JPEG', 'PNG'):
+        options['BUILD_' + name] = 'ON'
+    for name in ('FFMPEG', 'GSTREAMER', 'AVFOUNDATION', 'OPENCL', 'OPENEXR',
+                 'OPENJPEG', 'JASPER', 'WEBP', 'TIFF', 'AVIF', 'JPEGXL',
+                 'EIGEN', 'LAPACK', 'IPP', 'TBB', 'VULKAN', 'PROTOBUF',
+                 'GTK', 'QT', 'KLEIDICV'):
+        options['WITH_' + name] = 'OFF'
+    return options
 
 
 def main():
@@ -38,30 +74,12 @@ def main():
     build = local / 'opencv-minimal/build'
     install = local / 'opencv-minimal/install'
     cmake = Path(sys.executable).parent / 'cmake'
-    ninja = Path(sys.executable).parent / 'ninja'
-    options = {
-        'CMAKE_BUILD_TYPE': 'Release', 'CMAKE_POLICY_VERSION_MINIMUM': '3.5',
-        'CMAKE_MAKE_PROGRAM': ninja, 'CMAKE_INSTALL_PREFIX': install,
-        'CMAKE_C_FLAGS': prefix_map_flag(ROOT),
-        'CMAKE_CXX_FLAGS': prefix_map_flag(ROOT),
-        'BUILD_LIST': 'core,imgproc,imgcodecs,python3',
-        'PYTHON3_EXECUTABLE': sys.executable,
-        'PYTHON3_PACKAGES_PATH': install / 'python',
-    }
-    for name in ('SHARED_LIBS', 'TESTS', 'PERF_TESTS', 'EXAMPLES', 'JAVA', 'opencv_apps'):
-        options['BUILD_' + name] = 'OFF'
-    for name in ('ZLIB', 'JPEG', 'PNG'):
-        options['BUILD_' + name] = 'ON'
-    for name in ('FFMPEG', 'GSTREAMER', 'AVFOUNDATION', 'OPENCL', 'OPENEXR',
-                 'OPENJPEG', 'JASPER', 'WEBP', 'TIFF', 'AVIF', 'JPEGXL',
-                 'EIGEN', 'LAPACK', 'IPP', 'TBB', 'VULKAN', 'PROTOBUF',
-                 'GTK', 'QT', 'KLEIDICV'):
-        options['WITH_' + name] = 'OFF'
+    options = cmake_options(install)
     subprocess.run([str(cmake), '-S', str(source), '-B', str(build), '-G', 'Ninja',
                     *[f'-D{k}={v}' for k, v in options.items()]], check=True)
     for name in ('version_string.tmp', 'modules/core/version_string.inc', 'opencv_data_config.hpp'):
         info = build / name
-        info.write_text(info.read_text().replace(str(ROOT), '/build/batch-auto-straighten'))
+        info.write_text(scrub_build_info(info.read_text()))
     subprocess.run([str(cmake), '--build', str(build), '--parallel',
                     str(min(os.cpu_count() or 2, 8))], check=True)
     subprocess.run([str(cmake), '--install', str(build)], check=True)

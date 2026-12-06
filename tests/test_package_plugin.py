@@ -157,3 +157,17 @@ def test_hosted_signing_is_rejected_before_build_dependencies(tmp_path):
     assert result.returncode == 2
     assert 'local-only' in result.stderr
     assert list(tmp_path.iterdir()) == []
+
+
+def test_opencv_build_info_hides_local_source_and_python_paths():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('opencv_build', ROOT / 'scripts/build-minimal-opencv.py')
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    python = Path(sys.base_prefix).resolve()
+    text = (f'Install to: {ROOT}/.local/opencv-minimal/install\n'
+            f'Libraries: {python}/lib/libpython3.dylib\n')
+    scrubbed = builder.scrub_build_info(text)
+    assert str(ROOT) not in scrubbed and str(python) not in scrubbed
+    assert '/build/batch-auto-straighten/.local/opencv-minimal/install' in scrubbed
+    assert '/build/python/lib/libpython3.dylib' in scrubbed
