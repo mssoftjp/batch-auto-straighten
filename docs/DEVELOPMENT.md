@@ -157,7 +157,8 @@ python3 -m venv .venv
 
 The OpenCV build downloads its pinned source archive if it is not already cached
 and builds static libraries for the image-analysis helper, plus Python bindings
-for the reference. Rebuild it after changing the Python version. `build_plugin.py`
+for the reference. Rebuild it after changing the Python version; each run starts
+from empty build and install folders. `build_plugin.py`
 empties the development plug-in folder, copies the Lua sources and builds both
 native helpers into its `bin/`.
 

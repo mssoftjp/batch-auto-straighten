@@ -182,3 +182,18 @@ def test_opencv_build_info_hides_local_source_and_python_paths():
     assert str(ROOT) not in scrubbed and str(python) not in scrubbed
     assert '/build/batch-auto-straighten/.local/opencv-minimal/install' in scrubbed
     assert '/build/python/lib/libpython3.dylib' in scrubbed
+
+
+def test_opencv_rebuild_discards_a_configuration_for_another_python(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('opencv_build', ROOT / 'scripts/build-minimal-opencv.py')
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    build, install = tmp_path / 'build', tmp_path / 'install'
+    (build / 'CMakeCache.txt').parent.mkdir()
+    (build / 'CMakeCache.txt').write_text('PYTHON3_INCLUDE_DIR:PATH=/removed/python3.15/include\n')
+    (install / 'python/cv2').mkdir(parents=True)
+    (install / 'python/cv2/config-3.15.py').write_text('stale\n')
+    builder.reset_outputs(build, install)
+    assert not build.exists() and not install.exists()
+    builder.reset_outputs(build, install)

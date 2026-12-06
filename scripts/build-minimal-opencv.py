@@ -3,6 +3,7 @@ import hashlib
 import os
 import shlex
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -27,6 +28,13 @@ def scrub_build_info(text):
                           (python.resolve(), '/build/python'), (python, '/build/python')):
         text = text.replace(str(path), neutral)
     return text
+
+
+def reset_outputs(*directories):
+    # CMake keeps the Python it first found, and the install keeps stale loader
+    # files, so every build starts from empty directories.
+    for directory in directories:
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def cmake_options(install):
@@ -75,6 +83,7 @@ def main():
     install = local / 'opencv-minimal/install'
     cmake = Path(sys.executable).parent / 'cmake'
     options = cmake_options(install)
+    reset_outputs(build, install)
     subprocess.run([str(cmake), '-S', str(source), '-B', str(build), '-G', 'Ninja',
                     *[f'-D{k}={v}' for k, v in options.items()]], check=True)
     for name in ('version_string.tmp', 'modules/core/version_string.inc', 'opencv_data_config.hpp'):
