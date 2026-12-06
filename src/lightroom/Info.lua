@@ -3,7 +3,7 @@ return {
   LrSdkMinimumVersion = 6.0,
   LrToolkitIdentifier = "jp.mssoft.lightroom.batchautostraighten",
   LrPluginName = "Batch Auto Straighten",
-  VERSION = { major = 0, minor = 18, revision = 8, display = "0.18.8" },
+  VERSION = { major = 0, minor = 19, revision = 0, display = "0.19.0" },
   LrPluginInfoUrl = "https://github.com/mssoftjp/batch-auto-straighten",
   LrPluginInfoProvider = "PluginInfoProvider.lua",
 

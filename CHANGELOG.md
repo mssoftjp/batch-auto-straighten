@@ -2,6 +2,13 @@
 
 This project follows [Semantic Versioning](https://semver.org/). User-visible changes are recorded here before a version tag is created.
 
+## 0.19.0 - 2026-12-06
+
+- Replace the bundled Python image-analysis tool with a native tool built for macOS 26. The 0.18.8 tool could not start on macOS 26. The analysis method and model are unchanged.
+- Stop shipping Python, which makes the download much smaller.
+- When a bundled tool cannot start on this Mac, stop the batch at the first photo, leave the rest unprocessed and show the reason in the Details column.
+- List the components actually bundled in NOTICE and the licenses folder.
+
 ## 0.18.8 - 2026-11-22
 
 - Restore aligned Photo, Result, Angle, Method and Details columns in the results table, keeping all photos in one scroll area.
