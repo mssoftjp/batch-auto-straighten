@@ -87,7 +87,9 @@ def main():
     for name in ('LICENSE', '3rdparty/libjpeg-turbo/LICENSE.md',
                  '3rdparty/libjpeg-turbo/README.ijg', '3rdparty/libpng/LICENSE',
                  '3rdparty/zlib/LICENSE', '3rdparty/ittnotify/include/ittnotify.h',
-                 'hal/carotene/include/carotene/definitions.hpp'):
+                 'hal/carotene/include/carotene/definitions.hpp',
+                 'modules/flann/include/opencv2/flann.hpp',
+                 'modules/flann/include/opencv2/flann/defines.h'):
         target = licenses / 'opencv' / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(OPENCV_SOURCE / name, target)

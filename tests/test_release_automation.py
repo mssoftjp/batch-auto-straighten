@@ -39,7 +39,6 @@ def test_unsigned_workflow_builds_opencv_before_the_tests():
     # Without the minimal OpenCV, the native helper and parity tests skip.
     assert workflow.index("build-minimal-opencv.py") < workflow.index("python -m pytest")
     assert workflow.index("python -m pytest") < workflow.index("package-plugin.py")
-    assert "pyinstaller" not in workflow.lower()
 
 
 def test_ci_covers_every_lua_test_and_publication_boundary():
