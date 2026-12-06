@@ -13,6 +13,7 @@ local reasons = {
   missing_original=LOC("$$$/BatchAutoStraighten/Text112=Original file not found"),no_preview=LOC("$$$/BatchAutoStraighten/Text113=Could not create a preview"),
   helper_failed=LOC("$$$/BatchAutoStraighten/Text114=Could not run tilt analysis"),
   helper_blocked=LOC("$$$/BatchAutoStraighten/HelperBlocked=A bundled tool could not run. macOS may have blocked it. Connect to the internet and retry with the latest signed, notarized release. If it still fails, check System Settings → Privacy & Security."),
+  helper_unavailable=LOC("$$$/BatchAutoStraighten/HelperUnavailableReason=Could not start the analysis tool"),
   helper_protocol=LOC("$$$/BatchAutoStraighten/Text115=Could not read analysis results"),
   helper_error=LOC("$$$/BatchAutoStraighten/Text116=Tilt analysis failed"),not_ready=LOC("$$$/BatchAutoStraighten/Text117=Develop module was not ready"),
   settings_not_ready=LOC("$$$/BatchAutoStraighten/SettingsNotReady=Could not finish preparing Develop settings"),

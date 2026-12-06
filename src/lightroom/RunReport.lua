@@ -102,6 +102,14 @@ function M.build(rows, options)
       break
     end
   end
+  for _, reason in ipairs({"helper_unavailable", "helper_failed"}) do
+    for _, row in ipairs(rows) do
+      if row.reason == reason then
+        body = body .. "\n" .. reason .. ": " .. tostring(row.detail or "unspecified")
+        break
+      end
+    end
+  end
   for _, row in ipairs(rows) do
     if row.reason == "apply_failed" then
       local err = row.applyErr

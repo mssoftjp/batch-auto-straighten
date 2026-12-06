@@ -63,4 +63,18 @@ local function test(count)
   assert(shown==1,'one result modal')
 end
 for _,count in ipairs({0,1,50,51,120,3180})do test(count)end
+-- A helper that cannot start names the problem and keeps its stderr in Details.
+do
+  local env=setmetatable({_PLUGIN={path=plugin},LOC=function(s)return (s:match('=(.*)$'):gsub('%^n','\n'))end,
+    import=function()return {osFactory=function()return {} end}end},{__index=_G})
+  env.dofile=function(path)
+    if path:match('Localization.lua$')then return env.LOC end
+    local f=assert(loadfile(path));setfenv(f,env);return f()
+  end
+  local report=env.dofile(plugin..'/ResultDialog.lua')
+  local values=report.rowValues({filename='DSC_0001.NEF',status='fail',reason='helper_unavailable',source='image_analysis',
+    detail='helper exit 255: Symbol not found: _dup3'})
+  assert(values[5]:find('Could not start the analysis tool',1,true),'startup failure has a readable reason')
+  assert(values[5]:find('helper_unavailable: helper exit 255: Symbol not found: _dup3',1,true),'Details keep the helper stderr')
+end
 print('PASS: 0, 1, 50, 51, 120 and 3180 results retain five aligned columns; no detached details or paging')

@@ -328,6 +328,8 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
       end
       local jobs = {}
       local loopIndex = 1
+      -- Tilt sources whose helper has produced a result in this batch.
+      local helperRan = {}
       local stopTitle = nil
       local currentOrigIndex = nil
       local currentPhotoNumber = nil
@@ -1345,7 +1347,8 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
         end
 
         stage(tiltSource=="inCameraData" and LOC("$$$/BatchAutoStraighten/ReadingCamera=Reading recorded camera-level data") or LOC("$$$/BatchAutoStraighten/Analyzing=Analyzing image"),photo)
-        local helperOk, helperErr = HelperLaunch.run(id, jpegPath, outputPath, originalPath, tiltSource)
+        local helperOk, helperErr, helperKind = HelperLaunch.run(id, jpegPath, outputPath, originalPath, tiltSource)
+        if helperOk then helperRan[tiltSource] = true end
         if progress:isCanceled() then stopWith(i,"canceled",nil,false);return "stop",share end
         local payload, decodeErr
         if helperOk then payload,decodeErr=HelperProtocol.decode(outputPath,id,tiltSource) end
@@ -1354,7 +1357,8 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
         if helperOk and cameraDataUnavailable then
           tiltSource="imageAnalysis"
           stage(LOC("$$$/BatchAutoStraighten/Analyzing=Analyzing image"),photo)
-          helperOk, helperErr = HelperLaunch.run(id,jpegPath,outputPath,nil,tiltSource)
+          helperOk, helperErr, helperKind = HelperLaunch.run(id,jpegPath,outputPath,nil,tiltSource)
+          if helperOk then helperRan[tiltSource] = true end
           if progress:isCanceled() then stopWith(i,"canceled",nil,false);return "stop",share end
           payload,decodeErr=nil,nil
           if helperOk then payload,decodeErr=HelperProtocol.decode(outputPath,id,tiltSource) end
@@ -1362,6 +1366,13 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
         if not helperOk and HelperLaunch.isBlockedError(helperErr) then
           addRow(photo, "fail", "helper_blocked", { detail = helperErr, source = (tiltSource == "imageAnalysis" or cameraDataUnavailable) and "image_analysis" or "camera_roll" })
           stopWith(i + 1, "unprocessed", helperErr, false)
+          return "stop", share
+        end
+        -- A helper that has not run yet in this batch and exits without a result
+        -- cannot run here; later photos would fail the same way.
+        if not helperOk and helperKind == "startup" and not helperRan[tiltSource] then
+          addRow(photo, "fail", "helper_unavailable", { detail = helperErr, source = (tiltSource == "imageAnalysis" or cameraDataUnavailable) and "image_analysis" or "camera_roll" })
+          stopWith(i + 1, "unprocessed", HelperLaunch.unavailableMessage(), false)
           return "stop", share
         end
         if not CropControl.selectionIs(catalog, expectedActive, expectedSelected) then

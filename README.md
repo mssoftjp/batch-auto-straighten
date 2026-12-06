@@ -105,7 +105,7 @@ When a batch finishes, a results dialog shows each photo's outcome. The Details 
 | Needs review | Something went wrong or the save could not be confirmed. Check the photo and its History panel. |
 | Unprocessed | The batch stopped before reaching this photo. |
 
-Stopping a batch does not undo photos that are already done. Processing may also stop if you change the selection, switch modules, or edit a photo while the batch is running.
+Stopping a batch does not undo photos that are already done. Processing may also stop if you change the selection, switch modules, or edit a photo while the batch is running. If a bundled tool cannot start on this Mac, the batch stops instead of trying the remaining photos, and the Details column shows the reason.
 
 If a save could not be confirmed, the plug-in checks that photo again on the next run. It continues automatically when the result can be settled safely, and shows a recovery dialog only when it cannot. **Show Photo** opens the photo in Develop, **Keep Current Edits** keeps things as they are, and **Restore Crop and Angle** appears only when a restore is possible. After handling the notice, run the plug-in again to start a new batch.
 
@@ -222,7 +222,7 @@ RAW + JPEGで撮影している場合、両方を同じ角度にそろえられ�
 | 要確認 | 処理に失敗したか、保存を確認できませんでした。写真とヒストリーパネルを確認してください。 |
 | 未処理 | この写真の前で処理が止まりました。 |
 
-処理を中止しても、すでに補正が完了した写真は元に戻りません。処理中に写真の選択やモジュールを切り替えたり、写真を編集したりすると、処理が中止されることがあります。
+処理を中止しても、すでに補正が完了した写真は元に戻りません。処理中に写真の選択やモジュールを切り替えたり、写真を編集したりすると、処理が中止されることがあります。付属のツールがこのMacで起動できない場合は、残りの写真を処理せずに止まり、「詳細」欄に理由が表示されます。
 
 保存を確認できなかった写真がある場合、次回の実行時にもう一度状態を確認します。問題なく解決できればそのまま処理を続け、解決できない場合にだけ復旧用の画面が表示されます。**写真を表示** は現像モジュールで写真を開き、**現在の編集を保持** は今の状態のまま残します。**切り抜きと角度を復元** は、復元できる場合にのみ表示されます。確認が済んだら、もう一度プラグインを実行して新しい処理を始めてください。
 

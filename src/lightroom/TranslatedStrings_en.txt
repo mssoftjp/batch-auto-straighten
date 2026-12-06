@@ -193,6 +193,8 @@
 "$$$/BatchAutoStraighten/CheckpointFailed=Stopped because the processing record could not be saved."
 "$$$/BatchAutoStraighten/RecoveryRelocated=This record refers to a catalog at another location. Check whether the catalog was moved or renamed. Keep Current Edits dismisses this notice and preserves the original record."
 "$$$/BatchAutoStraighten/HelperBlocked=A bundled tool could not run. macOS may have blocked it. Connect to the internet and retry with the latest signed, notarized release. If it still fails, check System Settings → Privacy & Security."
+"$$$/BatchAutoStraighten/HelperUnavailable=A bundled analysis tool could not start on this Mac. Make sure the Mac has Apple silicon and macOS 26 or later, then reinstall the latest release from the official GitHub Releases page."
+"$$$/BatchAutoStraighten/HelperUnavailableReason=Could not start the analysis tool"
 "$$$/BatchAutoStraighten/PluginInfoDescription=Automatically straighten selected photos in Lightroom Classic. Match angles across RAW and JPEG pairs."
 "$$$/BatchAutoStraighten/PluginInfoPlatform=Requires an Apple silicon Mac with macOS 26 or later."
 "$$$/BatchAutoStraighten/PluginInfoGitHub=View Guide"

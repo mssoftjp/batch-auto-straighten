@@ -895,6 +895,9 @@ local function run(opts)
         blockedMessage = function()
           return "macOS blocked a helper"
         end,
+        unavailableMessage = function()
+          return "a helper could not start"
+        end,
         preview = function(imagePath, outputPath, degrees)
           result.previewDegrees = degrees
           if opts.onPreview then opts.onPreview(ctx) end
@@ -913,10 +916,10 @@ local function run(opts)
           end
           local spec = { ok = true, kind = "horizon", degrees = 3 }
           if opts.helper then
-            spec = opts.helper(id) or spec
+            spec = opts.helper(id, tiltSource) or spec
           end
           if spec.ok == false then
-            return false, spec.err or "test helper failure"
+            return false, spec.err or "test helper failure", spec.failKind
           end
           local body
           if spec.kind == "none" then
@@ -1334,6 +1337,11 @@ do
           elseif hlEnv.writeOutputAlways then
             exist[hlEnv.out] = true
           end
+          if hlEnv.stderrText then
+            local handle = assert(io.open(hlEnv.out .. ".stderr", "wb"))
+            handle:write(hlEnv.stderrText)
+            handle:close()
+          end
           return status
         end,
       }
@@ -1420,6 +1428,59 @@ do
   ok(herr:find("12",1,true),"non-blocked failure keeps the exit status")
   eq(#executed,1,"non-blocked failure does not retry")
 
+  -- macOS returns raw wait statuses: exit code * 256, or the terminating signal.
+  for _, status in ipairs({126 * 256, 137 * 256}) do
+    exist[hlEnv.out] = nil
+    hlEnv.status = status
+    local _, blockedErr, blockedKind = HelperLaunch.run("id1", "/tmp/in.jpg", hlEnv.out, nil, "imageAnalysis")
+    ok(HelperLaunch.isBlockedError(blockedErr), "raw wait status " .. status .. " is a blocked helper")
+    eq(blockedKind, "blocked", "raw wait status " .. status .. " reports the blocked kind")
+  end
+
+  local stderrOut = os.tmpname()
+  hlEnv.out = stderrOut
+  exist[hlEnv.out] = nil
+  executed = {}
+  hlEnv.status = 255 * 256
+  hlEnv.stderrText = "[PYI-1:ERROR] Failed to load Python shared library '/plugin/bin/image-analysis-runtime/_internal/Python':\n"
+    .. "  dlopen(...): Symbol not found: _dup3\n  Expected in: /usr/lib/libSystem.B.dylib\n"
+  local startErr, startKind
+  hok, startErr, startKind = HelperLaunch.run("id1", "/tmp/in.jpg", hlEnv.out, nil, "imageAnalysis")
+  ok(not hok, "helper that cannot start fails")
+  eq(startKind, "startup", "non-zero exit without output is a startup failure")
+  ok(startErr:find("helper exit 255", 1, true), "startup failure decodes the exit code from the wait status")
+  ok(not startErr:find("65280", 1, true), "startup failure does not show the raw wait status")
+  ok(startErr:find("Symbol not found: _dup3", 1, true), "startup failure includes the helper's stderr")
+  ok(startErr:find("<plug-in>/bin/image-analysis-runtime", 1, true), "stderr shortens the plug-in path")
+  ok(not startErr:find("\n", 1, true), "stderr detail fits on one line")
+  ok(executed[1]:find(" 2> '" .. stderrOut .. ".stderr'", 1, true), "helper stderr goes to a file beside the output")
+  ok(not executed[1]:find("|", 1, true), "stderr capture does not use a pipe")
+  ok(not HelperLaunch.isBlockedError(startErr), "startup failure is not reported as blocked")
+
+  hlEnv.stderrText = nil
+  -- Measured through sh -c with a stderr redirect: the shell reports a signal
+  -- as exit 128 + n (SIGALRM 36352, SIGKILL 35072). A direct exec reports 14.
+  for _, status in ipairs({142 * 256, 14}) do
+    hlEnv.status = status
+    local timeoutErr, timeoutKind
+    hok, timeoutErr, timeoutKind = HelperLaunch.run("id1", "/tmp/in.jpg", hlEnv.out, nil, "imageAnalysis")
+    ok(not hok, "timed-out helper fails: " .. status)
+    eq(timeoutKind, "timeout", "SIGALRM is the helper's own deadline, not a startup failure: " .. status)
+    ok(timeoutErr:find("timed out", 1, true), "timeout message names the deadline: " .. status)
+  end
+  hlEnv.status = 139 * 256
+  local _, crashErr, crashKind = HelperLaunch.run("id1", "/tmp/in.jpg", hlEnv.out, nil, "imageAnalysis")
+  eq(crashKind, "startup", "a crash before any output is a startup failure")
+  ok(crashErr:find("helper signal 11", 1, true), "shell-reported signal is named as a signal")
+
+  exist[hlEnv.out] = true
+  hlEnv.writeOutputAlways = true
+  hlEnv.status = 255 * 256
+  local _, _, failedKind = HelperLaunch.run("id1", "/tmp/in.jpg", hlEnv.out, nil, "imageAnalysis")
+  eq(failedKind, "failed", "non-zero exit after writing output is not a startup failure")
+  hlEnv.writeOutputAlways = false
+  os.remove(stderrOut)
+  os.remove(stderrOut .. ".stderr")
 end
 
 -- SDK thumbnail callback err text reaches the no_preview summary.
@@ -1443,6 +1504,55 @@ do
   eq(r.summary.fail,1,"blocked helper fails the current photo")
   eq(r.summary.unprocessed,1,"blocked helper leaves later photos unprocessed")
   ok(string.find(r.summary.body,"helper_blocked",1,true),"blocked helper uses a dedicated reason")
+end
+
+-- A helper that cannot start stops the batch once instead of failing every photo.
+do
+  local startErr = "helper exit 255: Symbol not found: _dup3"
+  local r = run{n=3, helper=function()
+    return {ok=false, err=startErr, failKind="startup"}
+  end}
+  eq(r.helperCalls, 1, "startup failure stops after one attempt")
+  eq(r.summary.fail, 1, "startup failure fails the current photo")
+  eq(r.summary.unprocessed, 2, "startup failure leaves later photos unprocessed")
+  ok(string.find(r.summary.body, "helper_unavailable", 1, true), "startup failure uses a dedicated reason")
+  ok(string.find(r.summary.body, startErr, 1, true), "startup failure keeps the helper's reason in the report")
+
+  local cameraOptions = {tiltSource="inCameraData", adjustedPhotoAction="skip"}
+  r = run{n=3, startAngle=0, options=cameraOptions, helper=function(_, source)
+    if source == "imageAnalysis" then return {ok=false, err=startErr, failKind="startup"} end
+  end}
+  eq(r.helperCalls, 2, "camera-level fallback stops after one image-analysis attempt")
+  eq(r.summary.unprocessed, 2, "camera-level fallback startup failure leaves later photos unprocessed")
+
+  r = run{n=2, startAngle=0, options=cameraOptions, helper=function(_, source)
+    if source == "inCameraData" then return {ok=false, err="helper exit 255", failKind="startup"} end
+  end}
+  eq(r.helperCalls, 1, "camera-level helper startup failure also stops the batch")
+  eq(r.summary.unprocessed, 1, "camera-level startup failure leaves later photos unprocessed")
+end
+
+-- After a helper has run in this batch, a later failure belongs to that photo.
+do
+  local analysisCalls = 0
+  local r = run{n=3, helper=function()
+    analysisCalls = analysisCalls + 1
+    if analysisCalls == 2 then return {ok=false, err="helper signal 11: crashed", failKind="startup"} end
+  end}
+  eq(r.helperCalls, 3, "photo-specific crash after a successful run continues the batch")
+  eq(r.summary.fail, 1, "photo-specific crash fails only that photo")
+  eq(r.summary.unprocessed, 0, "photo-specific crash leaves no photo unprocessed")
+  ok(string.find(r.summary.body, "helper_failed: helper signal 11: crashed", 1, true), "report keeps the helper failure detail")
+end
+
+-- The helper's own deadline is a per-photo failure, even on the first photo.
+do
+  local r = run{n=2, helper=function()
+    return {ok=false, err="helper timed out", failKind="timeout"}
+  end}
+  eq(r.helperCalls, 2, "timeout does not stop the batch")
+  eq(r.summary.fail, 2, "each timed-out photo needs review")
+  eq(r.summary.unprocessed, 0, "timeout leaves no photo unprocessed")
 end
 
 -- Sequential run after completion can acquire the lock again.

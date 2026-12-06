@@ -193,6 +193,8 @@
 "$$$/BatchAutoStraighten/CheckpointFailed=処理記録を保存できなかったため中止しました。"
 "$$$/BatchAutoStraighten/RecoveryRelocated=別の場所にあるカタログの処理記録です。カタログを移動したか、名前を変更したか確認してください。「現在の編集を保持」で通知を解除できます。元の記録は残ります。"
 "$$$/BatchAutoStraighten/HelperBlocked=付属ツールを実行できませんでした。macOSによりブロックされた可能性があります。インターネットに接続し、最新の署名・公証済み配布版で再実行してください。解消しない場合は、システム設定 → プライバシーとセキュリティを確認してください。"
+"$$$/BatchAutoStraighten/HelperUnavailable=付属の解析ツールをこのMacで起動できませんでした。Appleシリコン搭載でmacOS 26以降のMacであることを確認し、公式GitHub Releasesから最新版を再インストールしてください。"
+"$$$/BatchAutoStraighten/HelperUnavailableReason=解析ツールを起動できませんでした"
 "$$$/BatchAutoStraighten/PluginInfoDescription=Lightroom Classicで、選択した写真の傾きをまとめて自動補正します。RAWとJPEGの組み合わせなど、同名写真の角度をそろえることもできます。"
 "$$$/BatchAutoStraighten/PluginInfoPlatform=macOS 26以降を搭載したAppleシリコンのMacに対応しています。"
 "$$$/BatchAutoStraighten/PluginInfoGitHub=ガイドを表示"
