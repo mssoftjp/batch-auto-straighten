@@ -2,6 +2,13 @@
 
 This project follows [Semantic Versioning](https://semver.org/). User-visible changes are recorded here before a version tag is created.
 
+## 0.20.0 - 2026-12-06
+
+- Read the recorded camera level from the structure of each maker's metadata instead of a list of camera models. Nikon DSLRs such as the D5, D6, D500, D780, D810 and D850 can now use it.
+- In Prefer camera level (experimental) mode, ask before falling back to image analysis when a photo's recorded level cannot be used, instead of switching automatically. Choose Use Image Analysis, Skip, Analyze All Remaining, Skip All Remaining or Stop Batch; All Remaining applies to the current batch only.
+- Treat photos taken with the camera pointing up or down as having no usable recorded level instead of applying a misleading angle.
+- Show in the Details column why a photo's recorded level was not used (no readable level, camera pointed up or down, or Transform or lens distortion edits), including for photos straightened with image analysis.
+
 ## 0.19.0 - 2026-12-06
 
 - Replace the bundled Python image-analysis tool with a native tool built for macOS 26. The 0.18.8 tool could not start on macOS 26. The analysis method and model are unchanged.

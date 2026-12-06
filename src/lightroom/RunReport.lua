@@ -48,7 +48,7 @@ local function formatRow(row)
   local labels = {applied=LOC("$$$/BatchAutoStraighten/Text097=Applied"),below_deadband=LOC("$$$/BatchAutoStraighten/Text023=Unchanged"),aligned=LOC("$$$/BatchAutoStraighten/Text024=Already matched"),
     existing_angle=LOC("$$$/BatchAutoStraighten/Text025=Already adjusted; skipped"),angle_limit=LOC("$$$/BatchAutoStraighten/Text026=Over limit"),review_skipped=LOC("$$$/BatchAutoStraighten/Text027=Skipped during review"),
     no_horizon=LOC("$$$/BatchAutoStraighten/Text029=Could not estimate tilt"),reference_no_horizon=LOC("$$$/BatchAutoStraighten/Text030=Could not estimate reference tilt"),
-    angle_outside_sdk=LOC("$$$/BatchAutoStraighten/Text031=Outside Lightroom's angle range"),reference_excluded=LOC("$$$/BatchAutoStraighten/Text032=Reference excluded"),canceled=LOC("$$$/BatchAutoStraighten/Text120=Not processed: stopped"),unprocessed=LOC("$$$/BatchAutoStraighten/Text033=Unprocessed")}
+    angle_outside_sdk=LOC("$$$/BatchAutoStraighten/Text031=Outside Lightroom's angle range"),camera_data_skipped=LOC("$$$/BatchAutoStraighten/CameraDataSkipped=Skipped without image analysis"),reference_excluded=LOC("$$$/BatchAutoStraighten/Text032=Reference excluded"),canceled=LOC("$$$/BatchAutoStraighten/Text120=Not processed: stopped"),unprocessed=LOC("$$$/BatchAutoStraighten/Text033=Unprocessed")}
   local reason = tostring(row.reason or row.status or "")
   parts[#parts + 1] = labels[reason] and (labels[reason] .. " (" .. reason .. ")") or reason
   if row.target and row.status == "skip" then parts[#parts+1] = LOC("$$$/BatchAutoStraighten/Text034=Candidate=") .. formatAngle(row.target) .. "°" end
@@ -59,6 +59,7 @@ local function formatRow(row)
     parts[#parts + 1] = string.format(LOC("$$$/BatchAutoStraighten/Text035=%s  Target=%s  UI=%s  Saved=%s"),
       tostring(row.detail or "unknown"), precise(row.target), precise(row.uiAfter), precise(row.after))
   end
+  if row.cameraFallback then parts[#parts+1] = "camera_fallback=" .. tostring(row.cameraFallback) end
   if row.mark then parts[#parts+1] = row.mark end
   return table.concat(parts, "  ")
 end

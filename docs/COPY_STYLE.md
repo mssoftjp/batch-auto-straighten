@@ -36,7 +36,9 @@ settings window.
   explaining that it also resets the crop. Review keeps Skip as the default;
   applying an angle beyond the limit requires an explicit action.
 - All Remaining covers the current correction and any later corrections over the
-  limit in this batch. Explain that scope in both visible text and tooltips.
+  limit in this batch. In the camera-level prompt, it covers this photo and later
+  photos whose recorded camera level cannot be used. Explain that scope in both
+  visible text and tooltips.
 - Use "current edits" to name the recovery action that preserves the photo. Name
   both crop and angle when describing restoration. Do not imply that a failed
   verification means the photo is unchanged.

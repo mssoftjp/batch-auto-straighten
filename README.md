@@ -61,10 +61,18 @@ Photos are matched only when they are selected, in the same folder, and share th
 
 ### Tilt Estimation
 
-- **Prefer camera level (experimental)** (default): Uses the level recorded by the camera when available and compatible with the photo's current edits; otherwise uses image analysis.
+- **Prefer camera level (experimental)** (default): Uses the level the camera recorded when the plug-in can read it and it works with the photo's current edits. For other photos, asks before using image analysis.
 - **Image analysis only**: Always estimates tilt from the image.
 
-Camera level data can be read from Canon, Fujifilm, Leica, Nikon, OM System/Olympus, Panasonic, Pentax and Ricoh cameras, and from Apple devices such as iPhone. Photos from other cameras, including Sony, always use image analysis.
+When a photo's recorded level cannot be used, the batch asks what to do:
+
+- **Use Image Analysis** or **Skip**: Estimates this photo's tilt from the image, or leaves the photo unchanged. Angles from image analysis still follow the angle limits. If this is the reference photo for a same-name group, skipping it prevents the other photos from being matched.
+- **Analyze All Remaining** or **Skip All Remaining**: Applies to this photo and every later photo in this batch whose recorded level cannot be used.
+- **Stop Batch**: Stops the batch and keeps completed adjustments.
+
+The Details column in the results says why the recorded level was not used: none could be read, the camera was pointing up or down, or Transform or lens distortion edits prevent its use.
+
+The plug-in reads the level wherever a camera records it in a known format, not from a list of camera models. Many Canon, Fujifilm, Leica, Nikon, OM System/Olympus, Panasonic, Pentax and Ricoh cameras record it, as do Apple devices such as iPhone. Sony photos have no readable level, so the batch asks about them.
 
 ### Angle Limits
 
@@ -95,7 +103,7 @@ To make photos easier to find afterward, you can set a flag, color label, or Qui
 
 ## Results, Stopping, and Recovery
 
-When a batch finishes, a results dialog shows each photo's outcome. The Details column explains any skips or problems.
+When a batch finishes, a results dialog shows each photo's outcome. The Details column explains any skips or problems, and why a photo's recorded camera level was not used.
 
 | Result | Meaning |
 |---|---|
@@ -178,10 +186,18 @@ RAW + JPEGで撮影している場合、両方を同じ角度にそろえられ�
 
 ### 傾きの推定
 
-- **撮影時の水準器情報を優先（試験的）**（初期値）: 撮影時の水準器情報があり、現在の編集内容と併用できる場合はそれを使い、それ以外は画像解析で推定します。
+- **撮影時の水準器情報を優先（試験的）**（初期値）: 撮影時の水準器情報を読み取れて、現在の編集内容と併用できる場合はそれを使います。それ以外の写真は、画像解析を使う前に確認します。
 - **画像解析のみ**: 常に画像から傾きを推定します。
 
-水準器情報を読み取れるのは、Canon、Fujifilm、Leica、Nikon、OM System/Olympus、Panasonic、Pentax、Ricohのカメラと、iPhoneなどのAppleデバイスで撮影した写真です。Sony機を含むそれ以外のカメラの写真は、常に画像解析で補正します。
+撮影時の水準器情報を使えない写真があると、どう処理するかを確認する画面が表示されます。
+
+- **画像解析を使う** / **スキップ**: この写真の傾きを画像から推定するか、変更せずに残します。画像解析で求めた角度にも上限が適用されます。同名写真の基準写真である場合、スキップするとほかの写真も角度を合わせられなくなります。
+- **以降すべて画像解析** / **以降すべてスキップ**: この写真と、今回の処理で以降に水準器情報を使えない写真すべてに適用します。
+- **処理を中止**: 処理を中止します。完了した補正は残ります。
+
+水準器情報を使わなかった理由は、結果の「詳細」欄に表示されます（読み取れる情報がない、カメラが上か下を向いていた、変形またはレンズのゆがみ補正があるため使えない、のいずれか）。
+
+水準器情報は、対象機種の一覧ではなく、カメラが既知の形式で記録しているかどうかで読み取ります。Canon、Fujifilm、Leica、Nikon、OM System/Olympus、Panasonic、Pentax、Ricohの多くのカメラと、iPhoneなどのAppleデバイスが記録しています。Sony機の写真には読み取れる水準器情報がないため、確認画面が表示されます。
 
 ### 角度の上限
 
@@ -212,7 +228,7 @@ RAW + JPEGで撮影している場合、両方を同じ角度にそろえられ�
 
 ## 結果の確認・中止・復旧
 
-処理が終わると結果ダイアログが開き、写真ごとの結果が表示されます。スキップや問題の理由は「詳細」欄に表示されます。
+処理が終わると結果ダイアログが開き、写真ごとの結果が表示されます。スキップや問題の理由と、撮影時の水準器情報を使わなかった理由は「詳細」欄に表示されます。
 
 | 結果 | 意味 |
 |---|---|

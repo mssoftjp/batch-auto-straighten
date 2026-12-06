@@ -65,16 +65,19 @@ private func detect(id: String, originalPath: String?) -> [String: Any] {
     "schema": schema,
     "id": id,
   ]
-  if let originalPath, let camera = CameraRoll.read(path: originalPath) {
-    payload["kind"] = "horizon"
-    payload["source"] = "camera_roll"
-    payload["roll_degrees"] = camera.roll
-    payload["make"] = camera.make
-    return payload
-  }
   payload["source"] = "camera_roll"
-  payload["kind"] = "none"
-  payload["detail"] = "camera_metadata_unavailable"
+  switch originalPath.flatMap({ CameraRoll.read(path: $0) }) {
+  case .roll(let roll, let make):
+    payload["kind"] = "horizon"
+    payload["roll_degrees"] = roll
+    payload["make"] = make
+  case .vertical:
+    payload["kind"] = "none"
+    payload["detail"] = "camera_level_vertical"
+  case nil:
+    payload["kind"] = "none"
+    payload["detail"] = "camera_metadata_unavailable"
+  }
   return payload
 }
 

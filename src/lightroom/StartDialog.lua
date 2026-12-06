@@ -96,7 +96,7 @@ return function(n, prefs)
             f:radio_button {title=LOC("$$$/BatchAutoStraighten/ImageAnalysisFirst=Image analysis only"),value=bind("tiltSource"),checked_value="imageAnalysis",
               tooltip=LOC("$$$/BatchAutoStraighten/ImageAnalysisOnly=Estimate tilt from the current preview without using recorded camera-level data.")},
             f:radio_button {title=LOC("$$$/BatchAutoStraighten/Text156=Prefer camera level (experimental)"),value=bind("tiltSource"),checked_value="inCameraData",
-              tooltip=LOC("$$$/BatchAutoStraighten/CameraFallback=Use recorded camera-level data when it is available and works with the current edits. Otherwise, use image analysis.")},
+              tooltip=LOC("$$$/BatchAutoStraighten/CameraFallback=Use recorded camera-level data when it can be read and works with the current edits. For other photos, ask whether to use image analysis or skip the photo.")},
           },
         },
         f:row {spacing=8,text(LOC("$$$/BatchAutoStraighten/Text083=Angle limits"),128),text(LOC("$$$/BatchAutoStraighten/Text084=Left")),angleInput("maxLeftAngle"),text("°"),

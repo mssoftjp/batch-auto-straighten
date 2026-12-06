@@ -1,20 +1,43 @@
 import Foundation
 import ImageIO
 
-/// Reads the small, documented-by-observation subset of camera metadata needed
-/// by Batch Auto Straighten. Unsupported or malformed files deliberately return nil
-/// so the caller can fall back to image analysis.
+/// What a camera recorded about its level when the photo was taken.
+enum CameraLevel: Equatable {
+  case roll(Double, make: String)
+  /// The camera pointed up or down, so roll about the lens axis is undefined.
+  case vertical
+}
+
+/// Reads the level that cameras record in their metadata. Readers follow the
+/// structure of each vendor's records and never consult a list of camera models;
+/// a model name is read only where one tag has two incompatible layouts.
+/// Unrecorded, unreadable or malformed data deliberately returns nil.
 enum CameraRoll {
   private static let maximumPrefixBytes = 1024 * 1024
+  // Beyond this pitch, roll about the lens axis is not a usable horizon.
+  private static let maximumPitchDegrees = 60.0
   private static let canonLevelInfoTag: UInt16 = 0x4059
   private static let nikonShotInfoTag: UInt16 = 0x0091
   private static let ricohLevelInfoTag: UInt16 = 0x022b
   private static let panasonicRollAngleTag: UInt16 = 0x0090
+  private static let panasonicPitchAngleTag: UInt16 = 0x0091
   private static let olympusCameraSettingsTag: UInt16 = 0x2020
   private static let olympusRollAngleTag: UInt16 = 0x0903
+  private static let olympusPitchAngleTag: UInt16 = 0x0904
   private static let fujiRollAngleTag: UInt16 = 0x144d
   private static let pentaxLevelInfoTag: UInt16 = 0x022b
   private static let appleAccelerationVectorTag: UInt16 = 0x0008
+
+  /// Applies the shared validity rules to one reading.
+  private static func level(roll: Double, pitch: Double?, make: String) -> CameraLevel? {
+    if let pitch {
+      // No camera reports a pitch outside this range; such a value is corrupt.
+      guard pitch.isFinite, (-180...180).contains(pitch) else { return nil }
+      if abs(pitch) > maximumPitchDegrees { return .vertical }
+    }
+    guard roll.isFinite, (-180...180).contains(roll) else { return nil }
+    return .roll(roll, make: make)
+  }
 
   // Nikon's MakerNote cipher lookup values. These are the unrestricted Nikon
   // metadata values published with dcraw; see NOTICE. The TIFF traversal and
@@ -56,7 +79,7 @@ enum CameraRoll {
     0xc6,0x67,0x4a,0xf5,0xa5,0x12,0x65,0x7e,0xb0,0xdf,0xaf,0x4e,0xb3,0x61,0x7f,0x2f,
   ]
 
-  static func read(path: String) -> (roll: Double, make: String)? {
+  static func read(path: String) -> CameraLevel? {
     guard let data = readPrefix(path: path), data.count >= 16 else {
       return nil
     }
@@ -103,7 +126,7 @@ enum CameraRoll {
     return try? handle.read(upToCount: maximumPrefixBytes)
   }
 
-  private static func readJPEG(_ data: Data) -> (roll: Double, make: String)? {
+  private static func readJPEG(_ data: Data) -> CameraLevel? {
     var markerStart = 2
     while markerStart + 4 <= data.count {
       guard data[markerStart] == 0xff else { return nil }
@@ -144,7 +167,7 @@ enum CameraRoll {
     _ data: Data,
     base: Int,
     limit: Int
-  ) -> (roll: Double, make: String)? {
+  ) -> CameraLevel? {
     guard let tiff = TIFFReader(data: data, base: base, limit: limit) else {
       return nil
     }
@@ -154,7 +177,7 @@ enum CameraRoll {
   private static func readExifTIFF(
     _ data: Data,
     tiff: TIFFReader
-  ) -> (roll: Double, make: String)? {
+  ) -> CameraLevel? {
     guard let root = tiff.rootEntries(),
           let makeEntry = root.first(where: { $0.tag == 0x010f }),
           let make = tiff.ascii(makeEntry)
@@ -169,13 +192,10 @@ enum CameraRoll {
       return readNikonExifTIFF(data, tiff: tiff, root: root)
     }
     if upperMake.hasPrefix("RICOH") {
-      if let modelEntry = root.first(where: { $0.tag == 0x0110 }),
-         let model = tiff.ascii(modelEntry)?.uppercased(),
-         model.hasPrefix("PENTAX ") {
-        // The Pentax reader also validates the AOC/PENTAX MakerNote header.
-        return readPentaxExifTIFF(data, tiff: tiff, root: root)
-      }
-      return readRicohExifTIFF(data, tiff: tiff, root: root)
+      // Ricoh makes both Pentax and Ricoh cameras. Each reader accepts only
+      // its own MakerNote header, so the header decides, not the model name.
+      return readPentaxExifTIFF(data, tiff: tiff, root: root)
+        ?? readRicohExifTIFF(data, tiff: tiff, root: root)
     }
     if upperMake.hasPrefix("OLYMPUS")
       || upperMake.hasPrefix("OM SYSTEM")
@@ -230,7 +250,7 @@ enum CameraRoll {
     tiff: TIFFReader,
     root: [TIFFEntry],
     make: String
-  ) -> (roll: Double, make: String)? {
+  ) -> CameraLevel? {
     guard let makerEntry = exifMakerEntry(tiff: tiff, root: root),
           let makerStart = tiff.valueStart(makerEntry),
           let makerLimit = boundedMakerLimit(
@@ -266,26 +286,41 @@ enum CameraRoll {
             firstIFDOffset: UInt32(ifdStart - tiff.base)
           ),
           let maker = makerTIFF.rootEntries(),
-          let rollEntry = maker.first(where: { $0.tag == panasonicRollAngleTag }),
-          rollEntry.type == 3,
-          rollEntry.count == 1,
-          let rollOffset = makerTIFF.valueOffset(rollEntry),
-          rollOffset >= makerStart,
-          rollOffset + 2 <= makerLimit,
-          let rawBits = data.uint16(at: rollOffset, endian: makerTIFF.endian)
+          let rawRoll = panasonicInt16(maker, tag: panasonicRollAngleTag, reader: makerTIFF,
+                                       start: makerStart, limit: makerLimit)
     else {
       return nil
     }
-    let roll = Double(Int16(bitPattern: rawBits)) / 10.0
-    guard roll.isFinite, (-180...180).contains(roll) else { return nil }
-    return (roll, make)
+    let rawPitch = panasonicInt16(maker, tag: panasonicPitchAngleTag, reader: makerTIFF,
+                                  start: makerStart, limit: makerLimit)
+    return level(roll: Double(rawRoll) / 10.0, pitch: rawPitch.map { -Double($0) / 10.0 }, make: make)
+  }
+
+  private static func panasonicInt16(
+    _ entries: [TIFFEntry],
+    tag: UInt16,
+    reader: TIFFReader,
+    start: Int,
+    limit: Int
+  ) -> Int16? {
+    guard let entry = entries.first(where: { $0.tag == tag }),
+          entry.type == 3,
+          entry.count == 1,
+          let offset = reader.valueOffset(entry),
+          offset >= start,
+          offset + 2 <= limit,
+          let rawBits = reader.data.uint16(at: offset, endian: reader.endian)
+    else {
+      return nil
+    }
+    return Int16(bitPattern: rawBits)
   }
 
   private static func readOlympusExifTIFF(
     _ data: Data,
     tiff: TIFFReader,
     root: [TIFFEntry]
-  ) -> (roll: Double, make: String)? {
+  ) -> CameraLevel? {
     guard let makerEntry = exifMakerEntry(tiff: tiff, root: root),
           let makerStart = tiff.valueStart(makerEntry),
           let makerLimit = boundedMakerLimit(
@@ -319,26 +354,38 @@ enum CameraRoll {
     (settingsPointer.type == 4 || settingsPointer.type == 13),
     settingsPointer.count == 1,
     let settings = makerTIFF.entries(relativeOffset: settingsPointer.valueOrOffset),
-    let rollEntry = settings.first(where: { $0.tag == olympusRollAngleTag }),
-    rollEntry.type == 8,
-    rollEntry.count == 2,
-    let rollOffset = makerTIFF.valueOffset(rollEntry),
-    let rawBits = data.uint16(at: rollOffset, endian: makerEndian),
-    let valid = data.uint16(at: rollOffset + 2, endian: makerEndian),
-    valid == 1
+    let rawRoll = olympusGaugeValue(settings, tag: olympusRollAngleTag, reader: makerTIFF)
     else {
       return nil
     }
-    let roll = -Double(Int16(bitPattern: rawBits)) / 10.0
-    guard roll.isFinite, (-180...180).contains(roll) else { return nil }
-    return (roll, "Olympus")
+    let rawPitch = olympusGaugeValue(settings, tag: olympusPitchAngleTag, reader: makerTIFF)
+    return level(roll: -Double(rawRoll) / 10.0, pitch: rawPitch.map { Double($0) / 10.0 },
+                 make: "Olympus")
+  }
+
+  /// A level-gauge value; its second word is 1 only while the gauge was on.
+  private static func olympusGaugeValue(
+    _ entries: [TIFFEntry],
+    tag: UInt16,
+    reader: TIFFReader
+  ) -> Int16? {
+    guard let entry = entries.first(where: { $0.tag == tag }),
+          entry.type == 8,
+          entry.count == 2,
+          let offset = reader.valueOffset(entry),
+          let rawBits = reader.data.uint16(at: offset, endian: reader.endian),
+          reader.data.uint16(at: offset + 2, endian: reader.endian) == 1
+    else {
+      return nil
+    }
+    return Int16(bitPattern: rawBits)
   }
 
   private static func readFujiExifTIFF(
     _ data: Data,
     tiff: TIFFReader,
     root: [TIFFEntry]
-  ) -> (roll: Double, make: String)? {
+  ) -> CameraLevel? {
     guard let makerEntry = exifMakerEntry(tiff: tiff, root: root),
           let makerStart = tiff.valueStart(makerEntry),
           data.matches(Array("FUJIFILM".utf8), at: makerStart),
@@ -358,16 +405,15 @@ enum CameraRoll {
           let maker = makerTIFF.rootEntries(),
           let rollEntry = maker.first(where: { $0.tag == fujiRollAngleTag }),
           let roll = makerTIFF.signedRational(rollEntry),
-          roll.isFinite,
-          abs(roll) > 1e-9,
-          (-180...180).contains(roll)
+          // Fujifilm records an unset or sub-threshold level as exactly zero.
+          abs(roll) > 1e-9
     else {
       return nil
     }
-    return (roll, "Fujifilm")
+    return level(roll: roll, pitch: nil, make: "Fujifilm")
   }
 
-  private static func readFujiRAF(_ data: Data) -> (roll: Double, make: String)? {
+  private static func readFujiRAF(_ data: Data) -> CameraLevel? {
     guard data.count >= 0x5c,
           let jpegOffset = data.uint32BE(at: 0x54),
           let jpegLength = data.uint32BE(at: 0x58),
@@ -390,7 +436,7 @@ enum CameraRoll {
     _ data: Data,
     tiff: TIFFReader,
     root: [TIFFEntry]
-  ) -> (roll: Double, make: String)? {
+  ) -> CameraLevel? {
     let makerEntry = root.first(where: { $0.tag == 0xc634 })
       ?? exifMakerEntry(tiff: tiff, root: root)
     guard let makerEntry,
@@ -441,28 +487,58 @@ enum CameraRoll {
       return nil
     }
 
-    let roll: Double
+    // Pentax reused this tag with a wider layout on the K-3 Mark III, and the
+    // record itself does not say which layout it uses.
     if model.contains("K-3 MARK III") {
-      guard levelEntry.count >= 5,
-            levelStart + 5 <= makerLimit,
-            let rawBits = data.uint16(at: levelStart + 3, endian: makerTIFF.endian)
-      else {
-        return nil
-      }
-      roll = -Double(Int16(bitPattern: rawBits)) / 2.0
-    } else {
-      guard levelEntry.count >= 3, levelStart + 3 <= makerLimit else { return nil }
-      roll = -Double(Int8(bitPattern: data[levelStart + 1])) / 2.0
+      return pentaxK3IIILevel(data, start: levelStart, count: levelEntry.count,
+                              limit: makerLimit, endian: makerTIFF.endian)
     }
-    guard roll.isFinite, (-180...180).contains(roll) else { return nil }
-    return (roll, "Pentax")
+    return pentaxLevel(data, start: levelStart, count: levelEntry.count, limit: makerLimit,
+                       make: "Pentax")
+  }
+
+  /// LevelInfo: orientation (low four bits), then roll and pitch in half degrees.
+  private static func pentaxLevel(
+    _ data: Data,
+    start: Int,
+    count: UInt32,
+    limit: Int,
+    make: String
+  ) -> CameraLevel? {
+    guard count >= 3, start + 3 <= limit else { return nil }
+    let orientation = data[start] & 0x0f
+    if orientation == 13 || orientation == 14 { return .vertical } // Upwards, Downwards
+    return level(roll: -Double(Int8(bitPattern: data[start + 1])) / 2.0,
+                 pitch: -Double(Int8(bitPattern: data[start + 2])) / 2.0,
+                 make: make)
+  }
+
+  /// K-3 Mark III LevelInfo: orientation byte, then 16-bit roll and pitch.
+  private static func pentaxK3IIILevel(
+    _ data: Data,
+    start: Int,
+    count: UInt32,
+    limit: Int,
+    endian: TIFFEndian
+  ) -> CameraLevel? {
+    guard count >= 5, start + 5 <= limit,
+          let rawRoll = data.uint16(at: start + 3, endian: endian)
+    else {
+      return nil
+    }
+    let orientation = data[start + 1]
+    if orientation == 4 || orientation == 5 { return .vertical } // Upwards, Downwards
+    let rawPitch = count >= 7 && start + 7 <= limit ? data.uint16(at: start + 5, endian: endian) : nil
+    return level(roll: -Double(Int16(bitPattern: rawRoll)) / 2.0,
+                 pitch: rawPitch.map { -Double(Int16(bitPattern: $0)) / 2.0 },
+                 make: "Pentax")
   }
 
   private static func readAppleExifTIFF(
     _ data: Data,
     tiff: TIFFReader,
     root: [TIFFEntry]
-  ) -> (roll: Double, make: String)? {
+  ) -> CameraLevel? {
     guard let orientationEntry = root.first(where: { $0.tag == 0x0112 }),
           let orientation = tiff.uint16(orientationEntry),
           let makerEntry = exifMakerEntry(tiff: tiff, root: root),
@@ -483,15 +559,14 @@ enum CameraRoll {
           ),
           let maker = makerTIFF.rootEntries(),
           let vectorEntry = maker.first(where: { $0.tag == appleAccelerationVectorTag }),
-          let vector = makerTIFF.signedRationals(vectorEntry, count: 3),
-          let roll = appleRoll(vector: vector, orientation: Int(orientation))
+          let vector = makerTIFF.signedRationals(vectorEntry, count: 3)
     else {
       return nil
     }
-    return (roll, "Apple")
+    return appleLevel(vector: vector, orientation: Int(orientation))
   }
 
-  private static func readAppleImageIO(path: String) -> (roll: Double, make: String)? {
+  private static func readAppleImageIO(path: String) -> CameraLevel? {
     let url = URL(fileURLWithPath: path) as CFURL
     guard let source = CGImageSourceCreateWithURL(url, nil),
           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as NSDictionary?,
@@ -511,15 +586,11 @@ enum CameraRoll {
       if let string = value as? String { return Double(string) }
       return nil
     }
-    guard vector.count == 3,
-          let roll = appleRoll(vector: vector, orientation: orientation)
-    else {
-      return nil
-    }
-    return (roll, "Apple")
+    guard vector.count == 3 else { return nil }
+    return appleLevel(vector: vector, orientation: orientation)
   }
 
-  private static func appleRoll(vector: [Double], orientation: Int) -> Double? {
+  private static func appleLevel(vector: [Double], orientation: Int) -> CameraLevel? {
     guard vector.count == 3,
           vector.allSatisfy({ $0.isFinite })
     else {
@@ -529,12 +600,10 @@ enum CameraRoll {
     let y = vector[1]
     let z = vector[2]
     let magnitude = sqrt(x * x + y * y + z * z)
-    let screenProjection = sqrt(x * x + y * y)
-    guard (0.75...1.25).contains(magnitude),
-          screenProjection / magnitude >= 0.5
-    else {
-      return nil
-    }
+    // A device at rest measures gravity alone, about 1 g.
+    guard (0.75...1.25).contains(magnitude) else { return nil }
+    let pitch = asin(min(1, abs(z) / magnitude)) * 180.0 / Double.pi
+    if pitch > maximumPitchDegrees { return .vertical }
 
     let orientationCorrection: Double
     switch orientation {
@@ -548,8 +617,9 @@ enum CameraRoll {
     var roll = atan2(y, -x) * 180.0 / Double.pi + orientationCorrection
     while roll > 180 { roll -= 360 }
     while roll <= -180 { roll += 360 }
-    guard roll.isFinite, abs(roll) <= 45 else { return nil }
-    return roll
+    // The recorded orientation already covers quarter turns.
+    guard abs(roll) <= 45 else { return nil }
+    return level(roll: roll, pitch: nil, make: "Apple")
   }
 
   private static func readCanonExifTIFF(
@@ -557,7 +627,7 @@ enum CameraRoll {
     tiff: TIFFReader,
     root: [TIFFEntry],
     make: String
-  ) -> (roll: Double, make: String)? {
+  ) -> CameraLevel? {
     guard let exifPointer = root.first(where: { $0.tag == 0x8769 }),
           let exif = tiff.entries(relativeOffset: exifPointer.valueOrOffset),
           let makerEntry = exif.first(where: { $0.tag == 0x927c }),
@@ -577,23 +647,21 @@ enum CameraRoll {
       ifdStart = makerStart
     }
     guard let maker = bounded.entries(absoluteOffset: ifdStart),
-          let level = maker.first(where: { $0.tag == canonLevelInfoTag }),
-          let levelStart = bounded.valueOffset(level), levelStart >= makerStart,
-          let roll = bounded.roll(from: maker, levelInfoTag: canonLevelInfoTag)
+          let levelEntry = maker.first(where: { $0.tag == canonLevelInfoTag }),
+          let levelStart = bounded.valueOffset(levelEntry), levelStart >= makerStart,
+          let reading = bounded.canonLevel(from: maker, levelInfoTag: canonLevelInfoTag)
     else {
       return nil
     }
-    return (roll, make)
+    return level(roll: reading.roll, pitch: reading.pitch, make: make)
   }
 
   private static func readNikonExifTIFF(
     _ data: Data,
     tiff: TIFFReader,
     root: [TIFFEntry]
-  ) -> (roll: Double, make: String)? {
-    guard let modelEntry = root.first(where: { $0.tag == 0x0110 }),
-          let model = tiff.ascii(modelEntry),
-          let exifPointer = root.first(where: { $0.tag == 0x8769 }),
+  ) -> CameraLevel? {
+    guard let exifPointer = root.first(where: { $0.tag == 0x8769 }),
           let exif = tiff.entries(relativeOffset: exifPointer.valueOrOffset),
           let makerEntry = exif.first(where: { $0.tag == 0x927c }),
           makerEntry.type == 7,
@@ -633,45 +701,82 @@ enum CameraRoll {
     let shotLength = Int(shotEntry.count)
     guard shotLength >= 4 else { return nil }
     var shot = Array(data[shotStart..<(shotStart + shotLength)])
-    let version = String(bytes: shot[0..<4], encoding: .ascii) ?? ""
-    guard let orientationPointerOffset = nikonOrientationPointerOffset(
-      version: version,
-      model: model
-    ) else {
-      return nil
-    }
-
     decryptNikonShotInfo(&shot, serial: serial, shutterCount: shutterCount)
-    guard let numberOffsets = shot.uint32LE(at: 0x24),
-          orientationPointerOffset >= 0x28,
-          (orientationPointerOffset - 0x28) / 4 < Int(numberOffsets),
-          let orientationOffset = shot.uint32LE(at: orientationPointerOffset),
-          orientationOffset > 0,
-          UInt64(orientationOffset) + 4 <= UInt64(shot.count),
-          let rollBits = shot.uint32LE(at: Int(orientationOffset)),
-          rollBits <= 360 * 65_536
+    guard let block = nikonOrientationBlock(shot),
+          let rollBits = shot.uint32LE(at: block),
+          let pitchBits = shot.uint32LE(at: block + 4)
     else {
       return nil
     }
-
-    var roll = Double(rollBits) / 65_536.0
-    if roll > 180 { roll -= 360 }
-    guard roll.isFinite, (-180...180).contains(roll) else { return nil }
-    return (roll, "Nikon")
+    return level(roll: nikonDegrees(rollBits), pitch: nikonDegrees(pitchBits), make: "Nikon")
   }
 
-  private static func nikonOrientationPointerOffset(version: String, model: String) -> Int? {
-    switch version {
-    case "0805", "0806":
-      return 0x84 // Z9 / Z8
-    case "0809", "0810", "0811":
-      return 0x88 // Z6III / Z50II / Z5II
-    case "0800", "0801", "0802", "0803", "0804", "0807":
-      return 0x98 // Z6/Z7/Z50/Z5/Z6II/Z7II/Zfc/Z30
-    case "0808":
-      return model.uppercased().contains("NIKON Z F") ? 0x88 : nil
-    default:
-      return nil
+  /// Unsigned 1/65536 degree, where values above 180 degrees mean negative angles.
+  private static func nikonDegrees(_ bits: UInt32) -> Double {
+    let degrees = Double(bits) / 65_536.0
+    return degrees > 180 ? degrees - 360 : degrees
+  }
+
+  // The decrypted ShotInfo starts with an offset table, whose position differs
+  // between bodies, listing the blocks that follow. The roll block is a 108-byte
+  // (140 on some older bodies) record: roll, pitch and yaw, then 16 readings per
+  // sensor channel. Finding it by shape rather than by ShotInfo version keeps
+  // bodies released after this code readable. Anything ambiguous returns nil.
+  private static let nikonOffsetTablePositions = [0x0c, 0x24]
+  private static let nikonOrientationBlockSizes: Set<Int> = [108, 140]
+  // Bodies record gravity at about 1,000 counts or more. Unwritten or filler
+  // samples stay far below that or repeat one value in every channel.
+  private static let nikonMinimumGravityCounts = 256.0
+
+  private static func nikonOrientationBlock(_ shot: [UInt8]) -> Int? {
+    // Other header values can also parse as a table, so the block, not the
+    // table, must be unique.
+    var candidates = Set<Int>()
+    for position in nikonOffsetTablePositions {
+      guard let offsets = nikonBlockOffsets(shot, tableAt: position) else { continue }
+      let ends = Array(offsets.dropFirst()) + [shot.count]
+      for (start, end) in zip(offsets, ends)
+      where nikonOrientationBlockSizes.contains(end - start) && nikonLooksLikeOrientation(shot, start: start, end: end) {
+        candidates.insert(start)
+      }
+    }
+    return candidates.count == 1 ? candidates.first : nil
+  }
+
+  /// The non-zero table entries, which must point past the table, in increasing order.
+  private static func nikonBlockOffsets(_ shot: [UInt8], tableAt position: Int) -> [Int]? {
+    guard let count = shot.uint32LE(at: position), (1...128).contains(count) else { return nil }
+    let tableEnd = position + 4 + 4 * Int(count)
+    guard tableEnd <= shot.count else { return nil }
+    var offsets: [Int] = []
+    for index in 0..<Int(count) {
+      guard let raw = shot.uint32LE(at: position + 4 + 4 * index) else { return nil }
+      guard raw != 0 else { continue }
+      let offset = Int(raw)
+      guard offset >= tableEnd, shot.count > offset, offset > (offsets.last ?? 0) else { return nil }
+      offsets.append(offset)
+    }
+    return offsets.isEmpty ? nil : offsets
+  }
+
+  private static func nikonLooksLikeOrientation(_ shot: [UInt8], start: Int, end: Int) -> Bool {
+    // A level camera can record zero for all three angles, so the sensor
+    // samples, not the angles, show whether the block was written.
+    let angles = (0..<3).compactMap { shot.uint32LE(at: start + 4 * $0) }
+    guard angles.count == 3, angles.allSatisfy({ $0 < 360 * 65_536 }) else { return false }
+    // A camera at rest reads one steady gravity vector, so every channel stays
+    // close to its mean compared with the strongest channel.
+    let channels = (0..<((end - start - 12) / 32)).map { channel in
+      (0..<16).map { sample -> Double in
+        let at = start + 12 + 2 * (channel * 16 + sample)
+        return Double(Int16(bitPattern: UInt16(shot[at]) | (UInt16(shot[at + 1]) << 8)))
+      }
+    }
+    let means = channels.map { $0.reduce(0, +) / 16 }
+    let strongest = means.map(abs).max() ?? 0
+    guard strongest >= nikonMinimumGravityCounts, Set(means).count > 1 else { return false }
+    return channels.allSatisfy { values in
+      (values.max()! - values.min()!) <= strongest / 4
     }
   }
 
@@ -700,7 +805,7 @@ enum CameraRoll {
     _ data: Data,
     tiff: TIFFReader,
     root: [TIFFEntry]
-  ) -> (roll: Double, make: String)? {
+  ) -> CameraLevel? {
     let makerEntry: TIFFEntry?
     if let privateData = root.first(where: { $0.tag == 0xc634 }) {
       makerEntry = privateData
@@ -711,10 +816,7 @@ enum CameraRoll {
       makerEntry = nil
     }
 
-    guard let modelEntry = root.first(where: { $0.tag == 0x0110 }),
-          let model = tiff.ascii(modelEntry).map({ $0.uppercased() }),
-          model.hasPrefix("RICOH GR III") || model.hasPrefix("RICOH GR IV"),
-          let makerEntry,
+    guard let makerEntry,
           makerEntry.type == 1 || makerEntry.type == 7,
           makerEntry.count >= 26,
           let makerStart = tiff.valueOffset(makerEntry),
@@ -741,11 +843,10 @@ enum CameraRoll {
       return nil
     }
 
-    let raw = Int8(bitPattern: data[levelStart + 1])
-    return (-Double(raw) / 2.0, "Ricoh")
+    return pentaxLevel(data, start: levelStart, count: levelEntry.count, limit: makerEnd, make: "Ricoh")
   }
 
-  private static func readCanonCR3(_ data: Data) -> (roll: Double, make: String)? {
+  private static func readCanonCR3(_ data: Data) -> CameraLevel? {
     guard data.count >= 20,
           data.matches([0x66, 0x74, 0x79, 0x70], at: 4),
           data.matches([0x63, 0x72, 0x78, 0x20], at: 8)
@@ -770,11 +871,11 @@ enum CameraRoll {
       let boxEnd = typeStart - 4 + Int(size)
       guard let tiff = TIFFReader(data: data, base: payloadStart, limit: boxEnd),
             let root = tiff.rootEntries(),
-            let roll = tiff.roll(from: root, levelInfoTag: canonLevelInfoTag)
+            let reading = tiff.canonLevel(from: root, levelInfoTag: canonLevelInfoTag)
       else {
         continue
       }
-      return (roll, "Canon")
+      return level(roll: reading.roll, pitch: reading.pitch, make: "Canon")
     }
     return nil
   }
@@ -897,20 +998,31 @@ private struct TIFFReader {
     return String(bytes: textBytes, encoding: .ascii)?.trimmingCharacters(in: .whitespaces)
   }
 
-  func roll(from entries: [TIFFEntry], levelInfoTag: UInt16) -> Double? {
+  /// Canon LevelInfo: roll and pitch in tenths of a degree at indexes 4 and 5.
+  func canonLevel(from entries: [TIFFEntry], levelInfoTag: UInt16) -> (roll: Double, pitch: Double?)? {
     guard let level = entries.first(where: { $0.tag == levelInfoTag }),
           (level.type == 4 || level.type == 9),
           level.count >= 5,
           let offset = valueOffset(level),
           let length = byteCount(level),
           contains(offset, length: length),
-          let rawBits = data.uint32(at: offset + 4 * 4, endian: endian)
+          let roll = canonTenths(at: offset + 4 * 4, signed: level.type == 9)
     else {
       return nil
     }
+    // Older records stop before the pitch; a pitch that is present must be valid.
+    var pitch: Double?
+    if level.count >= 6 {
+      guard let tenths = canonTenths(at: offset + 5 * 4, signed: level.type == 9) else { return nil }
+      pitch = tenths / 10.0
+    }
+    return (-roll / 10.0, pitch)
+  }
 
+  private func canonTenths(at offset: Int, signed: Bool) -> Double? {
+    guard let rawBits = data.uint32(at: offset, endian: endian) else { return nil }
     var tenths: Int64
-    if level.type == 9 {
+    if signed {
       tenths = Int64(Int32(bitPattern: rawBits))
       guard (-1800...3599).contains(tenths) else { return nil }
     } else {
@@ -919,7 +1031,7 @@ private struct TIFFReader {
     }
     if tenths > 1800 { tenths -= 3600 }
     guard (-1800...1800).contains(tenths) else { return nil }
-    return -Double(tenths) / 10.0
+    return Double(tenths)
   }
 
   func valueOffset(_ entry: TIFFEntry) -> Int? {

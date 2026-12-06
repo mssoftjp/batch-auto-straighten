@@ -230,7 +230,8 @@ local function makeShareFail(photo, reason)
   local followerReason, followerStatus = "reference_failed", "fail"
   if reason == "no_horizon" then
     followerReason, followerStatus = "reference_no_horizon", "skip"
-  elseif reason == "angle_limit" or reason == "review_skipped" or reason == "reference_excluded" or reason == "angle_outside_sdk" then
+  elseif reason == "angle_limit" or reason == "review_skipped" or reason == "reference_excluded" or reason == "angle_outside_sdk"
+    or reason == "camera_data_skipped" then
     followerReason, followerStatus = "reference_excluded", "skip"
   end
   return {
@@ -246,6 +247,7 @@ local showStartDialog = dofile(LrPathUtils.child(_PLUGIN.path, "StartDialog.lua"
 
 local ResultDialog = dofile(LrPathUtils.child(_PLUGIN.path, "ResultDialog.lua"))
 local ReviewDialog = dofile(LrPathUtils.child(_PLUGIN.path, "ReviewDialog.lua"))
+local FallbackDialog = dofile(LrPathUtils.child(_PLUGIN.path, "FallbackDialog.lua"))
 
 LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(taskContext)
   if WIN_ENV then
@@ -399,8 +401,11 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
         updateProgress(#rows)
       end
       stage(LOC("$$$/BatchAutoStraighten/Preparing=Preparing selected photos"))
+      -- Why recorded camera data was not used, by photo, for every row it gets.
+      local cameraFallbacks = {}
       local function addRow(photo, status, reason, extra)
         extra = extra or {}
+        if photo then extra.cameraFallback = cameraFallbacks[photo] end
         extra.id = extra.id or photoId(photo)
         extra.status = status
         extra.reason = reason
@@ -884,6 +889,42 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
         return "allow"
       end
 
+      -- Asks whether image analysis may replace camera data this photo can't
+      -- use. An All Remaining answer lasts for this batch only.
+      local remainingFallbackAction = nil
+      local function decideFallback(photo, i, settingsBefore, reason)
+        local function stillOwned(phase)
+          -- Settings may take a moment to settle; check the rest after that wait.
+          local settingsKept = settingsUnchanged(settingsBefore,photo,phase)
+          if progress:isCanceled() then stopWith(i,"canceled",nil,false);return false end
+          if not CropControl.selectionIs(catalog,expectedActive,expectedSelected) then
+            stopWith(i,"selection_changed",STOP_SELECTION,true);return false
+          end
+          if CropControl.currentModule() ~= expectedModule then
+            stopWith(i,"module_changed",STOP_MODULE,false);return false
+          end
+          if not settingsKept then
+            stopWith(i,"settings_changed",STOP_SETTINGS,false);return false
+          end
+          return true
+        end
+        if not stillOwned("before_fallback") then return "stop" end
+        if remainingFallbackAction then return remainingFallbackAction end
+        local action, dialogError = FallbackDialog(photoName(photo), photo, reason,
+          {isCanceled=function() return progress:isCanceled() end})
+        if not stillOwned("after_fallback") then return "stop" end
+        if dialogError then
+          diagnostics.fallbackError=dialogError:sub(1,1024)
+          stopWith(i,"review_failed",LOC("$$$/BatchAutoStraighten/ReviewFailed=The review could not be completed. Processing stopped."),false)
+          return "stop"
+        end
+        local remaining = ({analyze_all_remaining="analyze", skip_all_remaining="skip"})[action]
+        if remaining then remainingFallbackAction, action = remaining, remaining end
+        if action == "analyze" or action == "skip" then return action end
+        stopWith(i,"canceled",nil,false)
+        return "stop"
+      end
+
       local function resetMatches(before, after)
         local expected = {}
         for k,v in pairs(before) do expected[k] = v end
@@ -1336,25 +1377,39 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
         end
 
         local outputPath = LrPathUtils.child(workDir, id .. ".json")
-        local originalPath = nil
         local tiltSource = options.tiltSource
-        if tiltSource == "inCameraData" and not HorizonMath.inCameraDataGeometrySafe(settingsBefore) then tiltSource = "imageAnalysis" end
-        if tiltSource == "inCameraData" then
-          local path = photo:getRawMetadata("path")
-          if type(path) == "string" and path ~= "" then
-            originalPath = path
+        local cameraFallback = nil
+        local helperOk, helperErr, helperKind, payload, decodeErr
+        if tiltSource == "inCameraData" and not HorizonMath.inCameraDataGeometrySafe(settingsBefore) then
+          cameraFallback = "incompatible_edits"
+        else
+          local originalPath = nil
+          if tiltSource == "inCameraData" then
+            local path = photo:getRawMetadata("path")
+            if type(path) == "string" and path ~= "" then
+              originalPath = path
+            end
+          end
+          stage(tiltSource=="inCameraData" and LOC("$$$/BatchAutoStraighten/ReadingCamera=Reading recorded camera-level data") or LOC("$$$/BatchAutoStraighten/Analyzing=Analyzing image"),photo)
+          helperOk, helperErr, helperKind = HelperLaunch.run(id, jpegPath, outputPath, originalPath, tiltSource)
+          if helperOk then helperRan[tiltSource] = true end
+          if progress:isCanceled() then stopWith(i,"canceled",nil,false);return "stop",share end
+          if helperOk then payload,decodeErr=HelperProtocol.decode(outputPath,id,tiltSource) end
+          if payload and tiltSource=="inCameraData" and (payload.kind=="none" or (payload.kind=="horizon"
+            and not HorizonMath.rollIsUsable(payload.roll_degrees,payload.make))) then
+            cameraFallback = payload.detail=="camera_level_vertical" and "camera_level_vertical" or "camera_data_unavailable"
           end
         end
-
-        stage(tiltSource=="inCameraData" and LOC("$$$/BatchAutoStraighten/ReadingCamera=Reading recorded camera-level data") or LOC("$$$/BatchAutoStraighten/Analyzing=Analyzing image"),photo)
-        local helperOk, helperErr, helperKind = HelperLaunch.run(id, jpegPath, outputPath, originalPath, tiltSource)
-        if helperOk then helperRan[tiltSource] = true end
-        if progress:isCanceled() then stopWith(i,"canceled",nil,false);return "stop",share end
-        local payload, decodeErr
-        if helperOk then payload,decodeErr=HelperProtocol.decode(outputPath,id,tiltSource) end
-        local cameraDataUnavailable = payload and tiltSource=="inCameraData" and (payload.kind=="none" or (payload.kind=="horizon"
-          and not HorizonMath.rollIsUsable(payload.roll_degrees,payload.make)))
-        if helperOk and cameraDataUnavailable then
+        if cameraFallback then
+          cameraFallbacks[photo] = cameraFallback
+          local decision = decideFallback(photo, i, settingsBefore, cameraFallback)
+          if decision == "stop" then return "stop", share end
+          if decision == "skip" then
+            local unchanged = HorizonMath.isFiniteNumber(settingsBefore.CropAngle) and -settingsBefore.CropAngle or nil
+            addRow(photo, "skip", "camera_data_skipped", {before=unchanged,after=unchanged})
+            if wantShare then share = makeShareFail(photo, "camera_data_skipped") end
+            return "continue", share
+          end
           tiltSource="imageAnalysis"
           stage(LOC("$$$/BatchAutoStraighten/Analyzing=Analyzing image"),photo)
           helperOk, helperErr, helperKind = HelperLaunch.run(id,jpegPath,outputPath,nil,tiltSource)
@@ -1364,14 +1419,14 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
           if helperOk then payload,decodeErr=HelperProtocol.decode(outputPath,id,tiltSource) end
         end
         if not helperOk and HelperLaunch.isBlockedError(helperErr) then
-          addRow(photo, "fail", "helper_blocked", { detail = helperErr, source = (tiltSource == "imageAnalysis" or cameraDataUnavailable) and "image_analysis" or "camera_roll" })
+          addRow(photo, "fail", "helper_blocked", { detail = helperErr, source = tiltSource == "imageAnalysis" and "image_analysis" or "camera_roll" })
           stopWith(i + 1, "unprocessed", helperErr, false)
           return "stop", share
         end
         -- A helper that has not run yet in this batch and exits without a result
         -- cannot run here; later photos would fail the same way.
         if not helperOk and helperKind == "startup" and not helperRan[tiltSource] then
-          addRow(photo, "fail", "helper_unavailable", { detail = helperErr, source = (tiltSource == "imageAnalysis" or cameraDataUnavailable) and "image_analysis" or "camera_roll" })
+          addRow(photo, "fail", "helper_unavailable", { detail = helperErr, source = tiltSource == "imageAnalysis" and "image_analysis" or "camera_roll" })
           stopWith(i + 1, "unprocessed", HelperLaunch.unavailableMessage(), false)
           return "stop", share
         end
@@ -1395,7 +1450,7 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
           return "stop", share
         end
         if not helperOk then
-          addRow(photo, "fail", "helper_failed", { detail = helperErr, source = (tiltSource == "imageAnalysis" or cameraDataUnavailable) and "image_analysis" or "camera_roll" })
+          addRow(photo, "fail", "helper_failed", { detail = helperErr, source = tiltSource == "imageAnalysis" and "image_analysis" or "camera_roll" })
           return "continue", share
         end
 

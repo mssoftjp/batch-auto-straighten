@@ -77,4 +77,34 @@ do
   assert(values[5]:find('Could not start the analysis tool',1,true),'startup failure has a readable reason')
   assert(values[5]:find('helper_unavailable: helper exit 255: Symbol not found: _dup3',1,true),'Details keep the helper stderr')
 end
+-- Details say why recorded camera data was not used, whatever the result.
+do
+  local env=setmetatable({_PLUGIN={path=plugin},LOC=function(s)return (s:match('=(.*)$'):gsub('%^n','\n'))end,
+    import=function()return {osFactory=function()return {} end}end},{__index=_G})
+  env.dofile=function(path)
+    if path:match('Localization.lua$')then return env.LOC end
+    local f=assert(loadfile(path));setfenv(f,env);return f()
+  end
+  local report=env.dofile(plugin..'/ResultDialog.lua')
+  local applied=report.rowValues({filename='DSC_0001.ARW',status='applied',reason='applied',source='image_analysis',
+    before=0,after=1.2,cameraFallback='camera_data_unavailable'})
+  assert(applied[4]=='Image analysis','applied row names image analysis')
+  assert(applied[5]=='No readable recorded camera level','applied row explains the fallback')
+  local skipped=report.rowValues({filename='DSC_0002.NEF',status='skip',reason='camera_data_skipped',
+    cameraFallback='camera_level_vertical'})
+  assert(skipped[5]:find('Skipped without image analysis',1,true),'skipped row names the choice')
+  assert(skipped[5]:find('Camera pointed up or down',1,true),'skipped row explains why')
+  local marked=report.rowValues({filename='DSC_0004.ARW',status='applied',reason='applied',source='image_analysis',
+    before=0,after=1,cameraFallback='camera_data_unavailable',mark='Flag: Pick'})
+  assert(marked[5]=='Flag: Pick\nNo readable recorded camera level','the reason keeps its own line after a mark')
+  local unchanged=report.rowValues({filename='DSC_0005.ARW',status='noop',reason='below_deadband',source='image_analysis',
+    before=0,after=0,cameraFallback='camera_level_vertical'})
+  assert(unchanged[5]=='No correction needed\nCamera pointed up or down','unchanged row explains the fallback')
+  local failed=report.rowValues({filename='DSC_0006.ARW',status='fail',reason='helper_failed',source='image_analysis',
+    detail='exit 1',cameraFallback='incompatible_edits'})
+  assert(failed[5]:find('Transform or lens distortion edits applied',1,true),'failed row explains the fallback')
+  assert(failed[5]:find('helper_failed: exit 1',1,true),'failed row keeps its diagnostic detail')
+  local plain=report.rowValues({filename='DSC_0003.ARW',status='applied',reason='applied',source='camera_roll',before=0,after=1})
+  assert(plain[5]=='','camera-level rows keep empty Details')
+end
 print('PASS: 0, 1, 50, 51, 120 and 3180 results retain five aligned columns; no detached details or paging')

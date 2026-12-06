@@ -24,6 +24,13 @@ local reasons = {
   module_changed=LOC("$$$/BatchAutoStraighten/Text122=Stopped: module changed"),settings_changed=LOC("$$$/BatchAutoStraighten/Text123=Stopped: Develop settings changed"),
   reference_settings_changed=LOC("$$$/BatchAutoStraighten/Text124=Stopped: reference settings changed"),unprocessed=LOC("$$$/BatchAutoStraighten/Text125=Not processed"),
   temp_dir_failed=LOC("$$$/BatchAutoStraighten/Text126=Could not create temporary files"),exception=LOC("$$$/BatchAutoStraighten/Text127=Could not complete processing"),
+  camera_data_skipped=LOC("$$$/BatchAutoStraighten/CameraDataSkipped=Skipped without image analysis"),
+}
+-- Why recorded camera data was not used. Shown for every result of that photo.
+local cameraFallbacks = {
+  camera_data_unavailable=LOC("$$$/BatchAutoStraighten/CameraLevelUnreadable=No readable recorded camera level"),
+  camera_level_vertical=LOC("$$$/BatchAutoStraighten/CameraLevelVertical=Camera pointed up or down"),
+  incompatible_edits=LOC("$$$/BatchAutoStraighten/CameraLevelEdits=Transform or lens distortion edits applied"),
 }
 local function angle(n)
   if type(n)~="number" or n~=n or math.abs(n)==math.huge then return "—" end
@@ -55,6 +62,7 @@ function M.rowValues(r)
   if r.status=="skip" and r.target then note=note .. LOC("$$$/BatchAutoStraighten/Text131= (proposed angle: ") .. angle(r.target) .. LOC("$$$/BatchAutoStraighten/CandidateClose=)") end
   if r.status=="applied" and r.reason=="applied" then note="" end
   if r.mark then note=note .. (note~="" and " / " or "") .. r.mark end
+  if cameraFallbacks[r.cameraFallback] then note=note .. (note~="" and "\n" or "") .. cameraFallbacks[r.cameraFallback] end
   if r.status=="fail" then
     local detail={tostring(r.reason or "")}
     for _,key in ipairs({"detail","error","applyErr"}) do

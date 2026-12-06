@@ -714,6 +714,22 @@ local function run(opts)
           end
           return "ok"
         end
+        if info.title == "撮影時の水準器情報を使えません" or info.title == "Recorded Camera Level Unavailable" then
+          result.fallbacks = (result.fallbacks or 0) + 1
+          result.fallbackInfo = info
+          if opts.onFallback then opts.onFallback(ctx) end
+          if opts.fallbackFail then error("test native fallback failure") end
+          local action = opts.fallbackAction or "analyze"
+          if action == "close" then return nil end
+          if action == "skip" then return "ok" end
+          local buttonIndex = ({stop=1,analyze_all_remaining=2,skip_all_remaining=3,analyze=5})[action]
+          assert(buttonIndex, "unknown test fallback action: " .. tostring(action))
+          local button = info.accessoryView[buttonIndex]
+          button.action(button)
+          local sdkResult = result.stoppedModalResult
+          result.stoppedModalResult = nil
+          return sdkResult
+        end
         if info.title == "角度が上限を超えています" or info.title == "Angle Exceeds Limit" then
           result.reviews = (result.reviews or 0) + 1
           result.reviewInfo = info
@@ -924,8 +940,9 @@ local function run(opts)
           local body
           if spec.kind == "none" then
             body = string.format(
-              '{"schema":"batch-auto-straighten.horizon.v2","id":"%s","kind":"none"}',
-              id
+              '{"schema":"batch-auto-straighten.horizon.v2","id":"%s","kind":"none"%s}',
+              id,
+              spec.detail and string.format(',"detail":"%s"', spec.detail) or ""
             )
           elseif spec.kind == "error" then
             body = string.format(
@@ -1011,7 +1028,8 @@ local function run(opts)
     end
     if string.match(path,"Localization%.lua$") then return loadChunk(path,setmetatable({io=io},{__index=env}))() end
     if path:match("CropControl%.lua$") or path:match("HelperProtocol%.lua$") or path:match("RunReport%.lua$") or path:match("PhotoMarks%.lua$") then return loadChunk(path,env)() end
-    if string.match(path, "StartDialog%.lua$") or string.match(path, "ReviewDialog%.lua$") then return loadChunk(path,env)() end
+    if string.match(path, "StartDialog%.lua$") or string.match(path, "ReviewDialog%.lua$")
+      or string.match(path, "FallbackDialog%.lua$") then return loadChunk(path,env)() end
     return realDofile(path)
   end
 
@@ -2990,6 +3008,7 @@ do
   local r=run {n=1,startAngle=0,options={tiltSource="inCameraData",adjustedPhotoAction="skip"},
     helper=function() return {roll_only=true,roll_degrees=2.5,make="Canon"} end}
   eq(r.setValues[1].value,2.5,"canon roll becomes UI target")
+  eq(r.fallbacks,nil,"readable camera data never asks")
   eq(r.lastOriginal,"/fake.jpg","camera tiltSource passes original path")
   local labels={}; collectText(r.resultInfo.contents,labels); local cameraText=table.concat(labels,"\n")
   ok(cameraText:find("方式",1,true),"camera result has method column")
@@ -3005,6 +3024,7 @@ do
   r=run {n=1,startAngle=0,options={tiltSource="inCameraData",adjustedPhotoAction="skip"},
     helper=function() return {roll_degrees=0,make="FUJIFILM",degrees=3} end}
   eq(r.setValues[1].value,-3,"fuji zero uses image analysis")
+  eq(r.fallbacks,1,"fuji zero asks before image analysis")
 
   r=run {n=1,startAngle=0,options={tiltSource="inCameraData",adjustedPhotoAction="skip"},
     helper=function() return {roll_only=true,roll_degrees=2.5,make="NIKON CORPORATION"} end}
@@ -3037,6 +3057,160 @@ do
     helper=function() return {kind="horizon",degrees=0.1} end}
   eq(#r.setValues,1,"image analysis applies tenth-degree residual")
   eq(r.setValues[1].value,-0.1,"image analysis tenth-degree target")
+end
+
+-- When camera data can't be used, ask before image analysis runs.
+do
+  local cameraOptions={tiltSource="inCameraData",adjustedPhotoAction="skip"}
+  local unreadable="水準器情報を読み取れません"
+  local vertical="カメラが上か下を向いていました"
+  local function cameraNone(detail)
+    return function(_, source)
+      if source=="inCameraData" then return {kind="none",detail=detail} end
+      return {degrees=3}
+    end
+  end
+  local function textOf(contents)
+    local labels={};collectText(contents,labels);return table.concat(labels,"\n")
+  end
+  local function count(text, needle)
+    local n,start=0,1
+    while true do
+      local at=text:find(needle,start,true)
+      if not at then return n end
+      n,start=n+1,at+#needle
+    end
+  end
+
+  local r=run{n=1,startAngle=0,options=cameraOptions,helper=cameraNone()}
+  eq(r.fallbacks,1,"unreadable camera data asks once")
+  local prompt=textOf(r.fallbackInfo.contents)
+  ok(prompt:find(unreadable,1,true),"prompt names the reason")
+  ok(prompt:find(r.report.rows[1].filename,1,true),"prompt names the photo")
+  eq(r.fallbackInfo.actionVerb,"スキップ","Return skips the photo")
+  eq(r.helperCalls,2,"image analysis runs after the prompt")
+  eq(r.setValues[1].value,-3,"chosen image analysis applies its angle")
+  eq(r.report.rows[1].source,"image_analysis","applied row names image analysis")
+  ok(textOf(r.resultInfo.contents):find(unreadable,1,true),"applied row keeps why camera data was not used")
+  ok(r.diagnostics:find("camera_fallback=camera_data_unavailable",1,true),"diagnostics keep the fallback reason")
+
+  r=run{n=1,startAngle=0,options=cameraOptions,helper=cameraNone("camera_level_vertical")}
+  ok(textOf(r.fallbackInfo.contents):find(vertical,1,true),"prompt explains a vertical camera")
+  ok(textOf(r.resultInfo.contents):find(vertical,1,true),"results explain a vertical camera")
+
+  r=run{n=1,startAngle=0,options=cameraOptions,helper=cameraNone("future_detail")}
+  prompt=textOf(r.fallbackInfo.contents)
+  ok(prompt:find(unreadable,1,true),"an unknown detail reads as unreadable data")
+  ok(not prompt:find("future_detail",1,true),"wire details never reach the prompt")
+
+  r=run{n=1,startAngle=0,options=cameraOptions,helper=cameraNone(),fallbackAction="skip"}
+  eq(r.helperCalls,1,"skip runs no image analysis")
+  eq(#r.setValues,0,"skip leaves the angle")
+  eq(r.summary.skip,1,"skip is reported as skipped")
+  local details=textOf(r.resultInfo.contents)
+  ok(details:find("画像解析を使わずにスキップ",1,true),"skipped row names the choice")
+  ok(details:find(unreadable,1,true),"skipped row names the reason")
+
+  r=run{n=1,startAngle=0,options={tiltSource="inCameraData",adjustedPhotoAction="skip",skippedFlagAction="reject",
+    skippedColorLabelAction="red"},helper=cameraNone(),fallbackAction="skip"}
+  eq(r.photos[1].pickStatus,-1,"a skipped photo gets the skipped flag")
+  eq(r.photos[1].colorNameForLabel,"red","a skipped photo gets the skipped color label")
+
+  r=run{n=1,startAngle=0,options=cameraOptions,helper=cameraNone(),fallbackAction="close"}
+  eq(r.helperCalls,1,"closing the prompt runs no image analysis")
+  eq(#r.setValues,0,"closing the prompt writes nothing")
+  eq(r.summary.unprocessed,1,"closing the prompt stops like Stop Batch")
+
+  r=run{n=2,startAngle=0,options=cameraOptions,helper=cameraNone(),fallbackAction="stop"}
+  eq(r.helperCalls,1,"stop runs no image analysis")
+  eq(#r.setValues,0,"stop writes nothing")
+  eq(r.summary.unprocessed,2,"stop leaves this and later photos unprocessed")
+
+  r=run{n=2,startAngle=0,options=cameraOptions,helper=cameraNone("camera_level_vertical"),fallbackAction="stop"}
+  eq(count(textOf(r.resultInfo.contents),vertical),1,"a stopped photo keeps why camera data was not used")
+
+  -- A cancel while Develop settings settle after the prompt wins over the answer.
+  for _,action in ipairs({"skip","analyze"}) do
+    local prompted,reads=false,0
+    r=run{n=1,startAngle=0,clockStep=0.01,helper=cameraNone(),fallbackAction=action,
+      options={tiltSource="inCameraData",adjustedPhotoAction="skip",skippedFlagAction="reject"},
+      onFallback=function() prompted=true end,
+      onGetDevelopSettings=function(p)
+        if prompted then reads=reads+1;p.settings.Exposure2012=reads==1 and 1 or 0 end
+      end,
+      onSleep=function(_,c) if prompted and reads==2 then c.cancel() end end}
+    ok(reads>=3,action.." settle test reached the second matching read")
+    eq(r.helperCalls,1,action.." after a cancel runs no image analysis")
+    eq(r.summary.skip,0,action.." after a cancel records no skip")
+    eq(r.photos[1].pickStatus,0,action.." after a cancel adds no mark")
+  end
+
+  r=run{n=2,startAngle=0,options=cameraOptions,helper=cameraNone(),fallbackFail=true}
+  eq(#r.setValues,0,"a failed prompt writes nothing")
+  eq(r.summary.unprocessed,2,"a failed prompt stops the batch")
+  eq(r.report.rows[1].reason,"review_failed","a failed prompt reports a failed review")
+  ok(r.diagnostics:find("test native fallback failure",1,true),"diagnostics keep the prompt failure")
+
+  r=run{n=2,startAngle=0,options=cameraOptions,helper=cameraNone(),onFallback=function(c) c.setUser() end}
+  eq(r.helperCalls,1,"selection change during the prompt runs no image analysis")
+  eq(#r.setValues,0,"selection change during the prompt writes nothing")
+  r=run{n=1,startAngle=0,options=cameraOptions,helper=cameraNone(),onFallback=function(c) c.settings.Exposure2012=2 end}
+  eq(r.helperCalls,1,"a Develop edit during the prompt runs no image analysis")
+  eq(#r.setValues,0,"a Develop edit during the prompt writes nothing")
+
+  -- All Remaining covers later photos whose camera data can't be used, and
+  -- only those: readable photos keep using their camera level.
+  local cameraCalls=0
+  local function mixed(_, source)
+    if source=="imageAnalysis" then return {degrees=3} end
+    cameraCalls=cameraCalls+1
+    if cameraCalls==2 then return {roll_only=true,roll_degrees=2.5,make="Canon"} end
+    return {kind="none"}
+  end
+  r=run{n=3,startAngle=0,options=cameraOptions,helper=mixed,fallbackAction="skip_all_remaining"}
+  eq(r.fallbacks,1,"skip all remaining asks once")
+  eq(r.helperCalls,3,"skip all remaining never runs image analysis")
+  eq(#r.setValues,1,"readable camera data still applies after skip all remaining")
+  eq(r.setValues[1].value,2.5,"readable photo uses its camera level")
+  eq(r.summary.skip,2,"later unreadable photos are skipped without asking")
+
+  -- A remembered answer still checks that the batch owns the photo.
+  local helperRuns=0
+  r=run{n=3,startAngle=0,options=cameraOptions,helper=cameraNone(),fallbackAction="skip_all_remaining",
+    onHelper=function(_, c) helperRuns=helperRuns+1; if helperRuns==2 then c.setUser() end end}
+  eq(r.summary.skip,1,"a remembered skip does not record a photo the batch no longer owns")
+  eq(r.summary.unprocessed,2,"a selection change after a remembered skip stops the batch")
+
+  cameraCalls=0
+  r=run{n=3,startAngle=0,options=cameraOptions,helper=mixed,fallbackAction="analyze_all_remaining"}
+  eq(r.fallbacks,1,"analyze all remaining asks once")
+  eq(r.helperCalls,5,"image analysis runs for each unreadable photo")
+  eq(#r.setValues,3,"every photo is corrected")
+  eq(count(textOf(r.resultInfo.contents),unreadable),2,"only the analyzed photos name the reason")
+
+  -- Image analysis chosen here still respects the angle limits.
+  r=run{n=1,startAngle=0,options={tiltSource="inCameraData",adjustedPhotoAction="skip",maxLeftAngle=1,maxRightAngle=1,
+    overLimitAction="review"},helper=cameraNone(),reviewAction="skip"}
+  eq(r.fallbacks,1,"over-limit analysis first asks about camera data")
+  eq(r.reviews,1,"over-limit analysis is still reviewed")
+  eq(#r.setValues,0,"skipped review writes nothing")
+
+  -- A stop after analysis names the reason for that photo only.
+  r=run{n=2,startAngle=0,options={tiltSource="inCameraData",adjustedPhotoAction="skip",maxLeftAngle=1,maxRightAngle=1,
+    overLimitAction="review"},helper=cameraNone(),onReview=function(c) c.setUser() end}
+  eq(r.summary.unprocessed,2,"selection change in review stops the batch")
+  eq(count(textOf(r.resultInfo.contents),unreadable),1,"later photos do not inherit the reason")
+
+  -- Skipping a group's reference leaves the whole group untouched.
+  r=run{sameNameMode="matchRaw",options=cameraOptions,photos={
+    {path="/a/a.ARW",fileFormat="RAW"},{path="/a/a.JPG",fileFormat="JPEG"}},
+    helper=cameraNone(),fallbackAction="skip"}
+  eq(r.fallbacks,1,"a group asks once for its reference")
+  eq(#r.setValues,0,"a skipped reference leaves the group unchanged")
+  eq(r.summary.skip,2,"reference and follower are skipped")
+  local followerReason
+  for _,row in ipairs(r.report.rows) do if row.filename=="a.JPG" then followerReason=row.reason end end
+  eq(followerReason,"reference_excluded","follower names the skipped reference")
 end
 
 do
@@ -3101,6 +3275,7 @@ do
  eq(r.summary.applied,2,"streamed individual batch completes")
  r=run{module="library",direct=true,options={adjustedPhotoAction="skip"},photos={{},{settings={PerspectiveVertical=1,Exposure2012=0}},{}}}
  eq(r.summary.applied,3,"mixed direct and native batch completes")
+ eq(r.fallbacks,nil,"image analysis never asks about camera data")
  eq(r.photos[1].directWrites,1,"mixed first uses direct")
  eq(r.photos[2].directWrites,nil,"transformed photo uses native")
  eq(r.photos[3].directWrites,1,"direct resumes after native photo")
@@ -3447,6 +3622,15 @@ for _,key in ipairs({'PerspectiveRotate','PerspectiveUpright','PerspectiveVertic
  eq(r.lastOriginal,nil,key.." does not send camera original")
  eq(r.helperCalls,1,key.." does not first invoke camera helper")
  eq(r.photos[1].savedAngle,2,key.." saves image tiltSource instead of roll")
+ eq(r.fallbacks,1,key.." asks before image analysis")
+ local labels={};collectText(r.fallbackInfo.contents,labels)
+ ok(table.concat(labels,"\n"):find("変形またはレンズのゆがみ補正",1,true),key.." prompt names the edits")
+ labels={};collectText(r.resultInfo.contents,labels)
+ ok(table.concat(labels,"\n"):find("変形またはレンズのゆがみ補正",1,true),key.." result names the edits")
+ r=run{n=1,module="library",direct=true,options={tiltSource="inCameraData",adjustedPhotoAction="skip"},
+  photos={{settings={[key]=5}}},fallbackAction="skip",helper=function()return {degrees=-2,roll_degrees=7,make="Apple"}end}
+ eq(r.helperCalls,0,key.." skip runs no helper")
+ eq(r.photos[1].savedAngle,0,key.." skip keeps the angle")
 end
 
 

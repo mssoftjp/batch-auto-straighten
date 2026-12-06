@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "batch-auto-straighten"
-version = "0.19.0"
+version = "0.20.0"
 description = "Reference image analysis and build tools for the Batch Auto Straighten Lightroom Classic plug-in"
 readme = "README.md"
 requires-python = ">=3.12"

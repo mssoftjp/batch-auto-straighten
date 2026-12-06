@@ -96,13 +96,18 @@ def _run_with_original(
     return json.loads(output.read_text(encoding="utf-8"))
 
 
-def _canon_level_values(encoded_roll_tenths: int) -> bytes:
+def _canon_level_values(
+    encoded_roll_tenths: int, pitch_degrees: float = 0.0, pitch_tenths: int | None = None
+) -> bytes:
     values = [0] * 10
     values[4] = encoded_roll_tenths
+    values[5] = round(pitch_degrees * 10) % 3600 if pitch_tenths is None else pitch_tenths
     return struct.pack("<10I", *values)
 
 
-def _synthetic_canon_jpeg(encoded_roll_tenths: int) -> bytes:
+def _synthetic_canon_jpeg(
+    encoded_roll_tenths: int, pitch_degrees: float = 0.0, pitch_tenths: int | None = None
+) -> bytes:
     # Minimal Exif TIFF: IFD0 -> ExifIFD -> Canon MakerNote -> LevelInfo.
     tiff = bytearray(120)
     struct.pack_into("<2sHI", tiff, 0, b"II", 42, 8)
@@ -117,7 +122,7 @@ def _synthetic_canon_jpeg(encoded_roll_tenths: int) -> bytes:
     struct.pack_into("<H", tiff, 62, 1)
     struct.pack_into("<HHII", tiff, 64, 0x4059, 4, 10, 80)
     struct.pack_into("<I", tiff, 76, 0)
-    tiff[80:120] = _canon_level_values(encoded_roll_tenths)
+    tiff[80:120] = _canon_level_values(encoded_roll_tenths, pitch_degrees, pitch_tenths)
     payload = b"Exif\0\0" + bytes(tiff)
     return b"\xff\xd8\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload + b"\xff\xd9"
 
@@ -146,21 +151,79 @@ def _encrypt_nikon_shot_info(data: bytes, ci: int = 0xC1, cj: int = 0xA7) -> byt
     return bytes(encrypted)
 
 
+def _nikon_orientation_block(
+    roll_degrees: float,
+    pitch_degrees: float,
+    size: int,
+    *,
+    coherent: bool,
+    tail: bytes | None = None,
+) -> bytes:
+    # Roll, pitch and yaw in 1/65536 degree, then 16 samples per sensor channel.
+    block = bytearray(size)
+    for index, angle in enumerate((roll_degrees, pitch_degrees, 0.0)):
+        struct.pack_into("<I", block, 4 * index, round((angle % 360) * 65536) % (360 * 65536))
+    if tail is not None:
+        assert len(tail) == size - 12
+        block[12:] = tail
+        return bytes(block)
+    means = (-1000, 25, -60, 2048)
+    for channel in range((size - 12) // 32):
+        for sample in range(16):
+            spread = sample % 3 if coherent else (1500 if sample % 2 else -1500)
+            struct.pack_into("<h", block, 12 + 2 * (channel * 16 + sample), means[channel] + spread)
+    return bytes(block)
+
+
+def _nikon_shot_info(
+    roll_degrees: float,
+    *,
+    pitch_degrees: float = 0.0,
+    version: bytes = b"0806",
+    table_at: int = 0x24,
+    count: int = 27,
+    slot: int = 23,
+    block_size: int = 108,
+    second_orientation_slot: int | None = None,
+    coherent: bool = True,
+    tail: bytes | None = None,
+    header_words: dict[int, int] | None = None,
+) -> bytes:
+    # Decrypted ShotInfo: version, an offset table, then the blocks it lists.
+    # Blocks in other slots look like small angles but have other lengths.
+    assert len(version) == 4
+    header_end = table_at + 4 + 4 * count
+    shot = bytearray(header_end)
+    shot[:4] = version
+    for position, value in (header_words or {}).items():
+        struct.pack_into("<I", shot, position, value)
+    struct.pack_into("<I", shot, table_at, count)
+    orientation = _nikon_orientation_block(
+        roll_degrees, pitch_degrees, block_size, coherent=coherent, tail=tail
+    )
+    blocks = {
+        1: struct.pack("<III", 1, 2, 3) + bytes(52),
+        2: struct.pack("<III", 5, 6, 7) + bytes(132),
+        slot: orientation,
+        count - 1: bytes(200),
+    }
+    if second_orientation_slot is not None:
+        blocks[second_orientation_slot] = orientation
+    for index in sorted(blocks):
+        struct.pack_into("<I", shot, table_at + 4 + 4 * index, len(shot))
+        shot += blocks[index]
+    return bytes(shot)
+
+
 def _synthetic_nikon_tiff(
     roll_degrees: float,
     *,
-    shot_version: bytes = b"0806",
     shutter_mode: int = 16,
+    model: bytes = b"NIKON Z 8\0",
+    **shot_options,
 ) -> bytes:
     # Minimal TIFF: IFD0 -> ExifIFD -> Nikon type-2 MakerNote -> ShotInfo.
-    assert len(shot_version) == 4
-    shot = bytearray(0xB0)
-    shot[:4] = shot_version
-    struct.pack_into("<I", shot, 0x24, 24)  # offsets 0x28 through 0x84
-    struct.pack_into("<I", shot, 0x84, 0xA0)
-    encoded_roll = roll_degrees if roll_degrees >= 0 else roll_degrees + 360
-    struct.pack_into("<I", shot, 0xA0, round(encoded_roll * 65536))
-    shot = _encrypt_nikon_shot_info(shot)
+    shot = _encrypt_nikon_shot_info(_nikon_shot_info(roll_degrees, **shot_options))
 
     nested = bytearray(64 + len(shot))
     struct.pack_into("<2sHI", nested, 0, b"II", 42, 8)
@@ -174,7 +237,6 @@ def _synthetic_nikon_tiff(
     maker = b"Nikon\0\x02\x11\0\0" + bytes(nested)
 
     make = b"NIKON CORPORATION\0"
-    model = b"NIKON Z 8\0"
     make_offset = 56
     model_offset = make_offset + len(make)
     exif_offset = model_offset + len(model)
@@ -207,12 +269,14 @@ def _synthetic_ricoh_tiff(
     *,
     model: bytes = b"RICOH GR IV\0",
     dng_private: bool = False,
+    orientation: int = 0,
+    pitch_degrees: float = 0.0,
 ) -> bytes:
     # Minimal TIFF: IFD0 -> ExifIFD -> RICOH/Pentax MakerNote -> LevelInfo.
     encoded_roll = round(-roll_degrees * 2)
     assert -128 <= encoded_roll <= 127
     level = bytearray(19)
-    struct.pack_into("<b", level, 1, encoded_roll)
+    struct.pack_into("<Bbb", level, 0, orientation, encoded_roll, round(-pitch_degrees * 2))
 
     maker = bytearray(26 + len(level))
     maker[:8] = b"RICOH\0II"
@@ -347,23 +411,20 @@ def _synthetic_panasonic_tiff(
     *,
     rw2: bool = False,
     leica: bool = False,
+    pitch_degrees: float | None = None,
 ) -> bytes:
     def maker_builder(_maker_offset: int) -> bytes:
         header = b"LEICA\0\0\0" if leica else b"Panasonic\0\0\0"
         ifd_offset = len(header)
-        maker = bytearray(ifd_offset + 18)
+        entries = [(0x0090, round(roll_degrees * 10))]
+        if pitch_degrees is not None:
+            entries.append((0x0091, round(-pitch_degrees * 10)))
+        maker = bytearray(ifd_offset + 6 + 12 * len(entries))
         maker[:ifd_offset] = header
-        struct.pack_into("<H", maker, ifd_offset, 1)
-        struct.pack_into(
-            "<HHIhxx",
-            maker,
-            ifd_offset + 2,
-            0x0090,
-            3,
-            1,
-            round(roll_degrees * 10),
-        )
-        struct.pack_into("<I", maker, ifd_offset + 14, 0)
+        struct.pack_into("<H", maker, ifd_offset, len(entries))
+        for index, (tag, value) in enumerate(entries):
+            struct.pack_into("<HHIhxx", maker, ifd_offset + 2 + 12 * index, tag, 3, 1, value)
+        struct.pack_into("<I", maker, ifd_offset + 2 + 12 * len(entries), 0)
         return bytes(maker)
 
     return _synthetic_maker_tiff(
@@ -379,25 +440,21 @@ def _synthetic_olympus_tiff(
     *,
     orf: bool = False,
     valid: int = 1,
+    pitch_degrees: float | None = None,
 ) -> bytes:
     def maker_builder(_maker_offset: int) -> bytes:
-        maker = bytearray(50)
+        entries = [(0x0903, round(-roll_degrees * 10))]
+        if pitch_degrees is not None:
+            entries.append((0x0904, round(pitch_degrees * 10)))
+        maker = bytearray(38 + 12 * len(entries))
         maker[:12] = b"OLYMPUS\0II\x03\0"
         struct.pack_into("<H", maker, 12, 1)
         struct.pack_into("<HHII", maker, 14, 0x2020, 13, 1, 32)
         struct.pack_into("<I", maker, 26, 0)
-        struct.pack_into("<H", maker, 32, 1)
-        struct.pack_into(
-            "<HHIhh",
-            maker,
-            34,
-            0x0903,
-            8,
-            2,
-            round(-roll_degrees * 10),
-            valid,
-        )
-        struct.pack_into("<I", maker, 46, 0)
+        struct.pack_into("<H", maker, 32, len(entries))
+        for index, (tag, value) in enumerate(entries):
+            struct.pack_into("<HHIhh", maker, 34 + 12 * index, tag, 8, 2, value, valid)
+        struct.pack_into("<I", maker, 34 + 12 * len(entries), 0)
         return bytes(maker)
 
     return _synthetic_maker_tiff(
@@ -438,15 +495,22 @@ def _synthetic_pentax_tiff(
     dng_private: bool,
     k3iii: bool = False,
     make: bytes | None = None,
+    model: bytes | None = None,
+    orientation: int | None = None,
+    pitch_degrees: float = 0.0,
 ) -> bytes:
-    model = b"PENTAX K-3 Mark III\0" if k3iii else b"PENTAX K-5\0"
+    model = model or (b"PENTAX K-3 Mark III\0" if k3iii else b"PENTAX K-5\0")
 
     def maker_builder(maker_offset: int) -> bytes:
         level = bytearray(19)
         if k3iii:
-            struct.pack_into(">h", level, 3, round(-roll_degrees * 2))
+            # Byte 1 is the camera orientation: 0 horizontal, 4 up, 5 down.
+            struct.pack_into(">Bxhh", level, 1, orientation or 0,
+                             round(-roll_degrees * 2), round(-pitch_degrees * 2))
         else:
-            struct.pack_into("b", level, 1, round(-roll_degrees * 2))
+            # Byte 0 is the level orientation: 1 horizontal, 13 up, 14 down.
+            struct.pack_into("Bbb", level, 0, 1 if orientation is None else orientation,
+                             round(-roll_degrees * 2), round(-pitch_degrees * 2))
         if dng_private:
             maker = bytearray(30 + len(level))
             maker[:10] = b"PENTAX \0MM"
@@ -784,7 +848,7 @@ def test_reads_apple_acceleration_without_external_tool(
 
 @pytest.mark.parametrize(
     ("roll_degrees", "screen_projection"),
-    [(2.0, 0.1), (46.0, 0.98)],
+    [(46.0, 0.98)],
 )
 def test_unsafe_apple_acceleration_reports_absent_metadata(
     tmp_path: Path,
@@ -835,44 +899,156 @@ def test_missing_vendor_roll_reports_absent_metadata(
     _require_absent(payload)
 
 
+def _read_original(tmp_path: Path, name: str, contents: bytes) -> dict:
+    original = tmp_path / name
+    original.write_bytes(contents)
+    return _run_with_original(
+        _build(), FIXTURES / "horizon-3.png", original, tmp_path, Path(name).stem
+    )
+
+
+def _require_vertical(payload: dict) -> None:
+    assert payload["kind"] == "none"
+    assert payload["source"] == "camera_roll"
+    assert payload["detail"] == "camera_level_vertical"
+
+
+# The reader looks for the roll block by structure, not by camera model or
+# ShotInfo version: offset table at 0x0c or 0x24, then one 108- or 140-byte
+# block that starts with three angles and carries coherent sensor samples.
+@pytest.mark.parametrize(
+    ("model", "layout"),
+    [
+        (b"NIKON D5\0", dict(version=b"0238", table_at=0x0C, count=40, slot=36)),
+        (b"NIKON D810\0", dict(version=b"0233", table_at=0x0C, count=33, slot=29, block_size=140)),
+        (b"NIKON D6\0", dict(version=b"0246", table_at=0x24, count=32, slot=29)),
+        (b"NIKON Z 99\0", dict(version=b"0899", table_at=0x24, count=30, slot=26)),
+    ],
+)
+def test_reads_nikon_roll_by_structure_for_any_body(tmp_path: Path, model: bytes, layout: dict):
+    payload = _read_original(
+        tmp_path, "nikon.nef", _synthetic_nikon_tiff(-0.575, model=model, **layout)
+    )
+    assert payload["kind"] == "horizon"
+    assert payload["make"] == "Nikon"
+    assert float(payload["roll_degrees"]) == pytest.approx(-0.575, abs=2e-5)
+
+
 @pytest.mark.parametrize(
     "contents",
     [
-        _synthetic_nikon_jpeg(0.5, shot_version=b"0812"),
         _synthetic_nikon_jpeg(0.5, shutter_mode=96),
+        _synthetic_nikon_jpeg(0.5, second_orientation_slot=10),
+        _synthetic_nikon_jpeg(0.5, coherent=False),
+        _synthetic_nikon_jpeg(0.5, block_size=100),
+        _synthetic_nikon_jpeg(2.0, tail=b"\xff" * 96),
+        _synthetic_nikon_jpeg(2.0, tail=bytes(96)),
+        _synthetic_nikon_jpeg(2.0, tail=b"\x7f" * 96),
+    ],
+    ids=[
+        "shutter-mode-96",
+        "two-candidates",
+        "incoherent-samples",
+        "no-roll-block",
+        "filler-samples",
+        "empty-samples",
+        "constant-samples",
     ],
 )
-def test_unsupported_nikon_metadata_reports_absent_metadata(
-    tmp_path: Path,
-    contents: bytes,
-):
-    helper = _build()
-    original = tmp_path / "unsupported-nikon.jpg"
-    original.write_bytes(contents)
-    payload = _run_with_original(
-        helper,
-        FIXTURES / "horizon-3.png",
-        original,
-        tmp_path,
-        "unsupported-nikon",
-    )
-    _require_absent(payload)
-    _require_absent(payload)
+def test_unreadable_nikon_metadata_reports_absent_metadata(tmp_path: Path, contents: bytes):
+    _require_absent(_read_original(tmp_path, "unreadable-nikon.jpg", contents))
 
 
-def test_unsupported_ricoh_model_reports_absent_metadata(tmp_path: Path):
-    helper = _build()
-    original = tmp_path / "unsupported-ricoh.jpg"
-    original.write_bytes(_synthetic_ricoh_jpeg(-1.5, model=b"GR DIGITAL 2\0"))
-    payload = _run_with_original(
-        helper,
-        FIXTURES / "horizon-3.png",
-        original,
-        tmp_path,
-        "unsupported-ricoh",
+# Other header values can look like a table at 0x0c; one orientation block decides.
+def test_reads_nikon_roll_when_header_resembles_a_second_table(tmp_path: Path):
+    contents = _synthetic_nikon_jpeg(1.25, header_words={0x0C: 1, 0x10: 0x24})
+    payload = _read_original(tmp_path, "nikon-header.jpg", contents)
+    assert payload["kind"] == "horizon"
+    assert float(payload["roll_degrees"]) == pytest.approx(1.25, abs=2e-5)
+
+
+# A level camera can record zero for roll, pitch and yaw alike.
+def test_reads_nikon_level_camera_as_zero_roll(tmp_path: Path):
+    payload = _read_original(tmp_path, "level-nikon.jpg", _synthetic_nikon_jpeg(0.0))
+    assert payload["kind"] == "horizon"
+    assert payload["make"] == "Nikon"
+    assert float(payload["roll_degrees"]) == 0.0
+
+
+def test_reads_ricoh_level_for_any_model(tmp_path: Path):
+    payload = _read_original(
+        tmp_path, "ricoh.jpg", _synthetic_ricoh_jpeg(-1.5, model=b"GR DIGITAL 2\0")
     )
-    _require_absent(payload)
-    _require_absent(payload)
+    assert payload["kind"] == "horizon"
+    assert payload["make"] == "Ricoh"
+    assert float(payload["roll_degrees"]) == pytest.approx(-1.5)
+
+
+def test_reads_pentax_level_for_any_model(tmp_path: Path):
+    contents = _synthetic_pentax_tiff(
+        1.5, dng_private=True, make=b"RICOH IMAGING COMPANY, LTD.\0", model=b"PENTAX K-9\0"
+    )
+    payload = _read_original(tmp_path, "pentax.dng", contents)
+    assert payload["kind"] == "horizon"
+    assert payload["make"] == "Pentax"
+    assert float(payload["roll_degrees"]) == pytest.approx(1.5)
+
+
+# Roll about the lens axis is undefined when the camera points up or down.
+@pytest.mark.parametrize(
+    "contents",
+    [
+        _synthetic_nikon_tiff(2.0, pitch_degrees=-89.5),
+        _synthetic_nikon_tiff(2.0, pitch_degrees=61.0, version=b"0238", table_at=0x0C, count=40, slot=36),
+        _synthetic_canon_jpeg(20, pitch_degrees=75.0),
+        _synthetic_canon_jpeg(20, pitch_degrees=-75.0),
+        _synthetic_olympus_tiff(1.0, pitch_degrees=70.0),
+        _synthetic_panasonic_tiff(1.0, pitch_degrees=-80.0),
+        _synthetic_pentax_tiff(1.0, dng_private=True, pitch_degrees=62.0),
+        _synthetic_pentax_tiff(1.0, dng_private=True, orientation=13),
+        _synthetic_pentax_tiff(1.0, dng_private=True, orientation=14),
+        _synthetic_pentax_tiff(1.0, dng_private=True, k3iii=True, orientation=4),
+        _synthetic_pentax_tiff(1.0, dng_private=True, k3iii=True, pitch_degrees=-70.0),
+        _synthetic_ricoh_jpeg(1.0, orientation=13),
+        _synthetic_ricoh_jpeg(1.0, pitch_degrees=-62.0),
+        _synthetic_apple_tiff(2.0, orientation=1, screen_projection=0.1),
+    ],
+    ids=["nikon-down", "nikon-dslr-up", "canon-up", "canon-down", "olympus", "panasonic",
+         "pentax-pitch", "pentax-up", "pentax-down", "k3iii-up", "k3iii-pitch",
+         "ricoh-up", "ricoh-pitch", "apple"],
+)
+def test_camera_pointing_up_or_down_reports_vertical(tmp_path: Path, contents: bytes):
+    _require_vertical(_read_original(tmp_path, "vertical.tif", contents))
+
+
+@pytest.mark.parametrize(
+    ("contents", "expected"),
+    [
+        (_synthetic_nikon_tiff(2.0, pitch_degrees=-59.0), 2.0),
+        (_synthetic_canon_jpeg(20, pitch_degrees=59.0), -2.0),
+        (_synthetic_olympus_tiff(2.0, pitch_degrees=-59.0), 2.0),
+        (_synthetic_panasonic_tiff(2.0, pitch_degrees=59.0), 2.0),
+        (_synthetic_pentax_tiff(2.0, dng_private=True, pitch_degrees=-59.0), 2.0),
+    ],
+    ids=["nikon", "canon", "olympus", "panasonic", "pentax"],
+)
+def test_steep_but_usable_pitch_keeps_camera_roll(tmp_path: Path, contents: bytes, expected: float):
+    payload = _read_original(tmp_path, "steep.tif", contents)
+    assert payload["kind"] == "horizon"
+    assert float(payload["roll_degrees"]) == pytest.approx(expected, abs=1e-4)
+
+
+# A pitch no camera can report is corrupt data, not a camera pointing up or down.
+@pytest.mark.parametrize(
+    "contents",
+    [
+        _synthetic_panasonic_tiff(1.0, pitch_degrees=3000.0),
+        _synthetic_canon_jpeg(20, pitch_tenths=50000),
+    ],
+    ids=["panasonic", "canon"],
+)
+def test_impossible_pitch_reports_absent_metadata(tmp_path: Path, contents: bytes):
+    _require_absent(_read_original(tmp_path, "corrupt-pitch.tif", contents))
 
 
 def test_malformed_canon_metadata_reports_absent_metadata(tmp_path: Path):
@@ -921,13 +1097,9 @@ def test_ricoh_pentax_k3iii_formats(tmp_path, angle, suffix):
     test_reads_pentax_roll_without_external_tool(tmp_path, suffix, contents, angle)
 
 
-@pytest.mark.parametrize("invalid", ["model", "header"])
-def test_ricoh_pentax_rejects_unknown_format(tmp_path, invalid):
+def test_ricoh_pentax_rejects_unknown_format(tmp_path):
     contents = _synthetic_pentax_tiff(2.5, dng_private=True, k3iii=True)
-    if invalid == "model":
-        contents = contents.replace(b"PENTAX K-3 Mark III", b"UNKNOWN CAMERA    ")
-    else:
-        contents = contents.replace(b"PENTAX \0MM", b"BROKEN \0MM")
+    contents = contents.replace(b"PENTAX \0MM", b"BROKEN \0MM")
     original = tmp_path / "invalid.dng"
     original.write_bytes(contents)
     _require_absent(_run_with_original(_build(), FIXTURES / "horizon-3.png", original, tmp_path, "invalid"))

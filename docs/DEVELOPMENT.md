@@ -63,7 +63,7 @@ of the OpenCV build that the image-analysis helper links statically. See
 | `PhotoMarks.lua`, `QuickCollection.lua` | Queued photo marks, conflict checks and persistence verification. |
 | `SaveCheckpoint.lua`, `RecoveryDialog.lua` | Durable evidence for the active save and recovery after interruption. |
 | `RunReport.lua`, `ResultDialog.lua` | Shared result counts, diagnostic text and the results table. |
-| `StartDialog.lua`, `ReviewDialog.lua`, `PluginInfoProvider.lua` | Settings, angle approval and plug-in information. |
+| `StartDialog.lua`, `ReviewDialog.lua`, `FallbackDialog.lua`, `PluginInfoProvider.lua` | Settings, angle approval, the camera-data fallback prompt and plug-in information. |
 | `Localization.lua` | Read current translations when Lightroom retains a stale dictionary after reload. |
 
 The batch owns changes to the selection and module state. Crop and mark writes
@@ -86,6 +86,18 @@ run lock through that handoff. Results keep five aligned columns, a fixed header
 and all rows in one scrolling table. Details belong to their photo row; do not
 replace the table with flattened list titles or a separate selected-row panel.
 Validate large reports in Lightroom, including scrolling and closing the dialog.
+
+Camera-level readers in `CameraRoll.swift` follow each vendor's record
+structure and never consult a list of camera models. A model name is read only
+where one tag has two incompatible layouts, as on the Pentax K-3 Mark III. Nikon
+bodies encrypt the level inside ShotInfo, and its offset table differs by body,
+so the reader decrypts it and accepts only the one block whose size, angle range
+and accelerometer samples match an orientation record. A pitch beyond 60°, or a
+Pentax or Ricoh up/down flag, reports `camera_level_vertical`; data that cannot
+be read reports `camera_metadata_unavailable`. In camera-level mode, either
+result, or Develop edits that the level cannot account for, opens
+`FallbackDialog` before any image analysis. Its All Remaining answers last only
+for the current batch and are never saved.
 
 The current helper and checkpoint schemas are persisted contracts and are
 independent of the plug-in version. Keep schema checks, recovery records,

@@ -6,7 +6,8 @@ local RunPolicy = dofile(_PLUGIN.path .. "/RunPolicy.lua")
 local M = {}
 
 local markReasons = { angle_limit=true, review_skipped=true, existing_angle=true,
-  no_horizon=true, reference_no_horizon=true, reference_excluded=true, angle_outside_sdk=true }
+  no_horizon=true, reference_no_horizon=true, reference_excluded=true, angle_outside_sdk=true,
+  camera_data_skipped=true }
 local flagValues = {pick=1, reject=-1, clear=0}
 
 -- Name each applied mark so results show what changed, in a fixed order.
