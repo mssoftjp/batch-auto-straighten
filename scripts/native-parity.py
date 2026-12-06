@@ -13,6 +13,7 @@ import hashlib
 import inspect
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -20,11 +21,17 @@ ROOT = Path(__file__).resolve().parents[1]
 MINIMAL_CV = ROOT / '.local/opencv-minimal/install/python'
 PROBE = ROOT / '.local/native/bin/image-analysis-probe'
 OUTPUT = ROOT / '.local/native-parity'
+MODEL_PATH = ROOT / 'src/batch_auto_straighten/models/image-analysis-v1.json'
 
 sys.path[:0] = [str(MINIMAL_CV), str(ROOT / 'src')]
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
-from batch_auto_straighten import image_features, image_geometry  # noqa: E402
+from batch_auto_straighten import (  # noqa: E402
+    image_analysis, image_analysis_helper, image_features, image_geometry)
+
+MODEL = image_analysis.load_model(MODEL_PATH)
+# Lightroom's threshold for leaving a photo as it is: HorizonMath.IMAGE_ANALYSIS_DEADBAND_DEG.
+DEADBAND_DEG = 0.05
 
 # Pipeline order. None compares every value exactly; a number is the absolute
 # tolerance for floating-point values in that stage.
@@ -36,6 +43,10 @@ STAGES = {
     'features_sample': None,
     'geometry': 1e-10,
     'families': 1e-10,
+    'distributions': None,
+    'features': 1e-10,
+    'prediction': 1e-10,
+    'payload': 1e-10,
 }
 
 # Reference call sites of default_rng(0).choice(pairs, size, replace=False).
@@ -218,17 +229,75 @@ def image_stage(image):
             'sha256': hashlib.sha256(np.ascontiguousarray(image).tobytes()).hexdigest()}
 
 
-def reference(path):
+def floats(mapping):
+    return None if mapping is None else {key: encode(value) for key, value in mapping.items()}
+
+
+def prediction_stage(path):
+    result = image_analysis.predict_image(MODEL, path)
+    angle = result['diagnostic_angle_deg']
+    return {'status': result['status'], 'angle': None if angle is None else encode(angle),
+            'conflicting_weak_geometry': image_analysis_helper.conflicting_weak_geometry(result)}
+
+
+def stage(function, *args):
+    """A stage value, or the error the reference raised, as the probe prints it."""
+    try:
+        return function(*args)
+    except Exception as error:  # noqa: BLE001 - every failure is a comparable outcome
+        return {'error': str(error)}
+
+
+def analysis_stages(name, path, image, lines, shape, bundle):
+    """Every stage after segment detection, as the reference computes it from path."""
+    return {
+        'geometry_sample': stage(geometry_sample, lines, shape),
+        'features_sample': stage(features_sample, image),
+        'geometry': stage(lambda: geometry_stage(image_geometry.estimate_segments(lines, shape))),
+        'families': stage(lambda: families_stage(image_features.horizontal_families(image))),
+        'distributions': stage(lambda: floats(image_features.line_distributions(image))),
+        'features': stage(lambda: floats(image_features.analysis_features(
+            path, MODEL['orientation_caps_deg'])[0])),
+        'prediction': stage(prediction_stage, path),
+        'payload': image_analysis_helper.analyze(name, path, bundle),
+    }
+
+
+def reference(path, bundle):
+    record = {'image': path.name}
     image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
     if image is None:
-        raise ValueError(f'Cannot read image: {path}')
+        record['decode'] = {'error': f'Cannot read image: {path}'}
+        record['payload'] = image_analysis_helper.analyze(path.name, path, bundle)
+        return record
     work, lines = image_geometry.detect_segments(image)
-    return {'image': path.name, 'decode': image_stage(image), 'resize': image_stage(work),
-            'segments': encode(lines),
-            'geometry_sample': geometry_sample(lines, work.shape),
-            'features_sample': features_sample(image),
-            'geometry': geometry_stage(image_geometry.estimate_segments(lines, work.shape)),
-            'families': families_stage(image_features.horizontal_families(image))}
+    record.update(decode=image_stage(image), resize=image_stage(work), segments=encode(lines))
+    record.update(analysis_stages(path.name, path, image, lines, work.shape, bundle))
+    return record
+
+
+def make_bundle(directory):
+    """The files image_analysis_helper.analyze loads, for the reference's own runtime."""
+    (directory / 'python').mkdir(parents=True, exist_ok=True)
+    (directory / 'models').mkdir(exist_ok=True)
+    (directory / 'python/runtime.json').write_text(json.dumps(
+        {'opencv_version': cv2.__version__, 'numpy_version': np.__version__}))
+    shutil.copyfile(MODEL_PATH, directory / 'models/image-analysis-v1.json')
+    return directory
+
+
+def comparable(record):
+    """Drop timings, which differ by nature, and add Lightroom's deadband side."""
+    record = dict(record)
+    if isinstance(record.get('payload'), dict):
+        record['payload'] = {key: value for key, value in record['payload'].items()
+                             if key not in ('timing', 'elapsed_seconds')}
+    prediction = record.get('prediction')
+    if isinstance(prediction, dict) and isinstance(prediction.get('angle'), dict):
+        angle = float(decode(prediction['angle']))
+        side = 'inside' if abs(angle) < DEADBAND_DEG else 'positive' if angle > 0 else 'negative'
+        record['prediction'] = dict(prediction, deadband=side)
+    return record
 
 
 def run_probe(probe, paths):
@@ -274,8 +343,12 @@ def differences(where, expected, actual, tolerance, worst=None):
             return
         for key in expected:
             yield from differences(f'{where}.{key}', expected[key], actual[key], tolerance, worst)
-    elif isinstance(expected, float) and tolerance is not None:
-        if not isinstance(actual, (int, float)) or not abs(expected - actual) <= tolerance:
+    elif isinstance(expected, float):
+        if not isinstance(actual, (int, float)) or isinstance(actual, bool):
+            yield f'{where}: {expected!r} != {actual!r}'
+            return
+        worst[0] = max(worst[0], abs(expected - actual))
+        if not (abs(expected - actual) <= tolerance if tolerance is not None else expected == actual):
             yield f'{where}: {expected!r} != {actual!r}'
     elif expected != actual or type(expected) is not type(actual):
         yield f'{where}: {expected!r} != {actual!r}'
@@ -293,14 +366,18 @@ def regime(pairs, size):
 
 
 def branches(record):
-    hit = {'resize:scaled' if record['resize'] != record['decode'] else 'resize:none'}
-    segments = record['segments']['shape'][0]
-    if segments == 0:
-        hit.add('segments:none')
-    if segments < 8:
-        hit.add('segments:few')
+    hit = set()
+    if 'segments' in record:
+        hit.add('resize:scaled' if record['resize'] != record['decode'] else 'resize:none')
+        segments = record['segments']['shape'][0]
+        if segments == 0:
+            hit.add('segments:none')
+        if segments < 8:
+            hit.add('segments:few')
     for site, size in SAMPLE_SIZES.items():
-        sample = record[f'{site}_sample']
+        sample = record.get(f'{site}_sample')
+        if sample is None or 'error' in sample:
+            continue
         if sample['candidates'] > SEGMENT_CAPS[site]:
             hit.add(f'{site}:cap')
         hit.add(f'{site}:{regime(sample["pairs"], size)}')
@@ -309,14 +386,40 @@ def branches(record):
 
 def summary_row(record):
     def size(stage):
-        return f'{record[stage]["width"]}x{record[stage]["height"]}'
+        value = record.get(stage)
+        return 'error' if value is None or 'error' in value else f'{value["width"]}x{value["height"]}'
 
     def sample(site):
-        stage = record[f'{site}_sample']
+        stage = record.get(f'{site}_sample')
+        if stage is None or 'error' in stage:
+            return f'{"-":>5} {"-":>8} {"-":<12}'
         pairs = '-' if stage['pairs'] is None else stage['pairs']
         return f'{stage["candidates"]:>5} {pairs:>8} {regime(stage["pairs"], SAMPLE_SIZES[site]):<12}'
+    segments = record['segments']['shape'][0] if 'segments' in record else '-'
+    payload = record['payload']
+    outcome = payload['kind'] if payload['kind'] != 'none' else payload['detail'][:12]
     return (f'{record["image"]:<22} {size("decode"):>9} {size("resize"):>9} '
-            f'{record["segments"]["shape"][0]:>6}  {sample("geometry")}  {sample("features")}')
+            f'{segments:>6}  {sample("geometry")}  {sample("features")}  {outcome}')
+
+
+def compare(name, expected, actual, worst, flips):
+    """Describe every stage where actual differs from the reference record expected."""
+    if actual is None:
+        return [f'{name}: missing from probe output']
+    expected, actual = comparable(expected), comparable(actual)
+    failures = [f'{name}: {stage}: not computed by the reference' for stage in STAGES
+                if stage in actual and stage not in expected]
+    for stage, tolerance in STAGES.items():
+        if stage not in expected:
+            continue
+        if stage not in actual:
+            failures.append(f'{name}: {stage}: missing from probe output')
+            continue
+        value = (align_signs(expected[stage], actual[stage], flips) if stage == 'families'
+                 else actual[stage])
+        failures += [f'{name}: {difference}' for difference in
+                     differences(stage, expected[stage], value, tolerance, worst[stage])]
+    return failures
 
 
 def main():
@@ -330,7 +433,8 @@ def main():
     if not args.probe.is_file():
         raise SystemExit('Run scripts/build-native-probe.py first')
     paths = generate_corpus(args.output / 'corpus')
-    expected = [reference(path) for path in paths]
+    bundle = make_bundle(args.output / 'bundle')
+    expected = [reference(path, bundle) for path in paths]
     actual = run_probe(args.probe, paths)
     for name, records in (('reference', expected), ('probe', list(actual.values()))):
         with open(args.output / f'{name}.jsonl', 'w') as stream:
@@ -339,21 +443,14 @@ def main():
     print(f'reference: {Path(cv2.__file__).parent.relative_to(ROOT)} (OpenCV {cv2.__version__}),'
           f' NumPy {np.__version__}')
     print(f'{"image":<22} {"decoded":>9} {"work":>9} {"segs":>6}  '
-          f'{"vert":>5} {"pairs":>8} {"geometry":<12}  {"horiz":>5} {"pairs":>8} {"features":<12}')
+          f'{"vert":>5} {"pairs":>8} {"geometry":<12}  {"horiz":>5} {"pairs":>8} {"features":<12}'
+          f'  outcome')
     failures, reached, worst, flips = [], {}, {stage: [0.0] for stage in STAGES}, []
     for record in expected:
         print(summary_row(record))
         for branch in branches(record):
             reached.setdefault(branch, []).append(record['image'])
-        probe = actual.get(record['image'])
-        for stage, tolerance in STAGES.items():
-            if probe is None or stage not in probe:
-                failures.append(f'{record["image"]}: {stage}: missing from probe output')
-                continue
-            value = (align_signs(record[stage], probe[stage], flips) if stage == 'families'
-                     else probe[stage])
-            for difference in differences(stage, record[stage], value, tolerance, worst[stage]):
-                failures.append(f'{record["image"]}: {difference}')
+        failures += compare(record['image'], record, actual.get(record['image']), worst, flips)
     print('\nlargest float difference per stage (tolerance):')
     for stage, tolerance in STAGES.items():
         print(f'  {stage:<22} {worst[stage][0]:.3g} ({"exact" if tolerance is None else tolerance})')

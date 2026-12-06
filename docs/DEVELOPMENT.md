@@ -230,10 +230,12 @@ coefficients and `geometry_config` to `.local/native/build/generated/model.hpp`.
 The C++ code takes every configuration constant from that header.
 
 `native-parity.py` writes a synthetic JPEG corpus to `.local/native-parity/` and
-runs the reference with the same minimal OpenCV build. It then compares each stage the probe prints, from
-decoding to the two pair samples. Stages match exactly unless `STAGES` sets a
-tolerance, and the run fails if the corpus misses a branch in `BRANCHES`. Both
-stage dumps are kept beside the corpus.
+runs the reference with the same minimal OpenCV build. It then compares each
+stage the probe prints, from decoding through the estimates, features and
+prediction to the helper payload, and reports the largest difference in each.
+Stages match exactly unless `STAGES` sets a tolerance, and the run fails if the
+corpus misses a branch in `BRANCHES`. Both stage dumps are kept beside the
+corpus.
 
 `tests/test_native_rng.py` compiles the port of NumPy's `choice` and compares it
 with `tests/data/numpy-choice.json`. Run that file directly to regenerate the
