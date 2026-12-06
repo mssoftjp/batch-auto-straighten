@@ -37,8 +37,9 @@ AngleStatistics statistics(const std::vector<double>& angles, const std::vector<
     for (size_t i = 0; i < m; ++i) products[i] = a[i] * weight[i];
     const double mean = sum(products) / total;
 
-    // NumPy's default argsort is not stable; ties hold equal angles, so only the
-    // cumulative weights within a tie can differ.
+    // NumPy's default argsort is not stable. Reordering equal angles changes only the
+    // rounding of the cumulative weights, so the median can differ only when half the
+    // total falls within that rounding of a cumulative weight.
     std::vector<size_t> order(m);
     std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(), [&](size_t i, size_t j) { return a[i] < a[j]; });
