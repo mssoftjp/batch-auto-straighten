@@ -22,8 +22,8 @@ struct Lines {
             for (size_t j = 0; j < angle.cols; ++j) {
                 const double dx = vps(j, 0) - mid_x[i] * vps(j, 2);
                 const double dy = vps(j, 1) - mid_y[i] * vps(j, 2);
-                const double denominator = std::max(std::sqrt(dx * dx + dy * dy), 1e-9);
-                const double ratio = std::min(std::max(std::abs(angle(i, j)) / denominator, 0.0), 1.0);
+                const double denominator = maximum(std::sqrt(dx * dx + dy * dy), 1e-9);
+                const double ratio = clip(std::abs(angle(i, j)) / denominator, 0, 1);
                 angle(i, j) = degrees(std::asin(ratio));
             }
         return angle;
@@ -32,7 +32,7 @@ struct Lines {
 
 double robust_term(double residual) {
     const double r = residual / kThreshold;
-    return std::max(0.0, 1 - r * r);
+    return maximum(0, 1 - r * r);
 }
 
 Matrix row(const Vector3& v) {
@@ -58,7 +58,7 @@ std::vector<Family> horizontal_families(const PairSample& sample) {
         l.lines(i, 2) = c / scale;
         l.mid_x[i] = (s.x1 + s.x2) / 2;
         l.mid_y[i] = (s.y1 + s.y2) / 2;
-        weights[i] = std::min(sample.length[i], .2);
+        weights[i] = minimum(sample.length[i], .2);
     }
 
     // Each sampled pair of segments meets at a candidate vanishing point.
@@ -100,7 +100,7 @@ std::vector<Family> horizontal_families(const PairSample& sample) {
             }
         }
         if (scores.empty()) break;
-        Vector3 v = candidates[std::max_element(scores.begin(), scores.end()) - scores.begin()];
+        Vector3 v = candidates[argmax(scores)];
         for (int refit = 0; refit < 5; ++refit) {
             const Matrix res = l.residual(row(v));
             Matrix weighted(n, 3);

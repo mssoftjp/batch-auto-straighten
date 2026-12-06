@@ -22,7 +22,7 @@ GeometryEstimate estimate_geometry(const PairSample& sample, int height, int wid
         const double mid_y = ((s.y1 + s.y2) / 2 - height / 2.0) / side;
         t[i] = (s.x2 - s.x1) / (s.y2 - s.y1);
         c[i] = -mid_x[i] + t[i] * mid_y;
-        weights[i] = std::min(sample.length[i] / side, 0.2);
+        weights[i] = minimum(sample.length[i] / side, 0.2);
         atan_t[i] = std::atan(t[i]);
     }
 
@@ -54,7 +54,7 @@ GeometryEstimate estimate_geometry(const PairSample& sample, int height, int wid
             for (size_t i = 0; i < n; ++i) {
                 const double r =
                     degrees(atan_t[i] - std::atan(p[start + j] + c[i] * q[start + j])) / threshold;
-                column[i] = weights[i] * std::max(0.0, 1 - r * r);
+                column[i] = weights[i] * maximum(0, 1 - r * r);
             }
             // sum(axis=0) adds row by row, except over a single column, which is pairwise.
             if (k == 1) {
@@ -63,7 +63,7 @@ GeometryEstimate estimate_geometry(const PairSample& sample, int height, int wid
                 for (size_t i = 0; i < n; ++i) scores[j] += column[i];
             }
         }
-        const size_t best = std::max_element(scores.begin(), scores.end()) - scores.begin();
+        const size_t best = argmax(scores);
         if (scores[best] > best_score) {
             best_score = scores[best];
             best_p = p[start + best];
@@ -87,7 +87,7 @@ GeometryEstimate estimate_geometry(const PairSample& sample, int height, int wid
         Matrix weighted(n, 2);
         std::vector<double> target(n);
         for (size_t i = 0; i < n; ++i) {
-            const double r = residual[i] / threshold, m = std::max(0.0, 1 - r * r);
+            const double r = residual[i] / threshold, m = maximum(0, 1 - r * r);
             const double root = std::sqrt(weights[i] * (m * m));
             weighted(i, 0) = design(i, 0) * root;
             weighted(i, 1) = design(i, 1) * root;

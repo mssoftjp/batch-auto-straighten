@@ -27,7 +27,7 @@ AngleStatistics statistics(const std::vector<double>& angles, const std::vector<
     for (size_t i = 0; i < angles.size(); ++i)
         if (std::abs(angles[i]) < cap) {
             a.push_back(angles[i]);
-            weight.push_back(std::min(length[i], .2));
+            weight.push_back(minimum(length[i], .2));
         }
     if (a.empty()) return {0., 0., 0., 0.};
     const size_t m = a.size();
@@ -58,7 +58,7 @@ AngleStatistics statistics(const std::vector<double>& angles, const std::vector<
             const double r = (a[i] - g[k]) / .5;
             score[k] += std::exp(-.5 * (r * r)) * weight[i];
         }
-    const double mode = g[std::max_element(score.begin(), score.end()) - score.begin()];
+    const double mode = g[argmax(score)];
     std::vector<double> near;
     for (size_t i = 0; i < m; ++i)
         if (std::abs(a[i] - mode) < .5) near.push_back(weight[i]);

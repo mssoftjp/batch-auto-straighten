@@ -13,7 +13,7 @@ namespace {
 // The horizon angle implied by two horizontal families, weighted by their
 // support, their separation and their agreement with the vertical estimate v.
 std::optional<std::pair<double, double>> horizon_candidate(const Family& a, const Family& b, double v) {
-    const double separation = degrees(std::acos(std::min(std::max(std::abs(dot(a.vp, b.vp)), 0.0), 1.0)));
+    const double separation = degrees(std::acos(clip(std::abs(dot(a.vp, b.vp)), 0, 1)));
     if (separation < 15) return std::nullopt;
     const Vector3& p = a.vp;
     const Vector3& q = b.vp;

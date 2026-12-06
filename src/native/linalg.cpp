@@ -39,8 +39,8 @@ std::vector<double> gesdd(const Matrix& a, char jobz, std::vector<double>* vt, I
         dgesdd_(&jobz, &m, &n, f.data(), &lda, s.data(), u.data(), &ldu, vt->data(), ldvt,
                 work.data(), &lwork, iwork.data(), &info);
     }
-    if (info < 0) throw std::logic_error("dgesdd rejected an argument");
-    if (info > 0) throw std::runtime_error("SVD did not converge");
+    // NumPy reports every nonzero INFO, including LAPACK's rejection of NaN, as non-convergence.
+    if (info != 0) throw std::runtime_error("SVD did not converge");
     return s;
 }
 
@@ -97,8 +97,7 @@ std::vector<double> lstsq(const Matrix& a, const std::vector<double>& b) {
         dgelsd_(&m, &n, &nrhs, f.data(), &lda, x.data(), &ldb, s.data(), &rcond, &rank,
                 work.data(), &lwork, iwork.data(), &info);
     }
-    if (info < 0) throw std::logic_error("dgelsd rejected an argument");
-    if (info > 0) throw std::runtime_error("SVD did not converge in Linear Least Squares");
+    if (info != 0) throw std::runtime_error("SVD did not converge in Linear Least Squares");
     x.resize(n);
     return x;
 }

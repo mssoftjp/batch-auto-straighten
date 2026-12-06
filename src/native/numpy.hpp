@@ -2,6 +2,7 @@
 // where they differ from the obvious C++.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -10,6 +11,21 @@
 
 inline double radians(double degrees) { return degrees * (M_PI / 180.0); }
 inline double degrees(double radians) { return radians * (180.0 / M_PI); }
+
+// np.maximum, np.minimum and np.clip propagate NaN; std::max and std::min do not.
+inline double maximum(double a, double b) { return std::isnan(a) || std::isnan(b) ? NAN : std::max(a, b); }
+inline double minimum(double a, double b) { return std::isnan(a) || std::isnan(b) ? NAN : std::min(a, b); }
+inline double clip(double x, double low, double high) { return minimum(maximum(x, low), high); }
+
+// np.argmax: the first NaN, otherwise the first largest value.
+inline size_t argmax(const std::vector<double>& values) {
+    size_t best = 0;
+    for (size_t i = 0; i < values.size(); ++i) {
+        if (std::isnan(values[i])) return i;
+        if (values[i] > values[best]) best = i;
+    }
+    return best;
+}
 
 // a % b for floats: floored, and a zero result takes the divisor's sign.
 inline double floor_mod(double a, double b) {
