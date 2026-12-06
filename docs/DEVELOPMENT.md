@@ -175,8 +175,9 @@ The package must load on the oldest supported macOS (`MACOS_MINIMUM` in
 `scripts/native_compat.py`). Both helpers and OpenCV are built for it. The
 packager checks every Mach-O file in the assembled bundle and stops if one
 requires a newer macOS or loads a library from outside the system.
-`scripts/smoke-helpers.py --zip PATH` extracts a ZIP and runs each helper once on a
-synthetic image using only the standard library.
+`scripts/smoke-helpers.py --zip PATH` extracts a ZIP and runs each helper on a
+synthetic tilted scene using only the standard library; `--plugin PATH` takes an
+extracted plug-in instead.
 
 In Lightroom Classic's Plug-in Manager, add
 `.local/development/BatchAutoStraighten.lrdevplugin`. After editing source, build

@@ -163,9 +163,14 @@ once with its tag:
 gh workflow run verify-release.yml -f tag=vX.Y.Z
 ```
 
-It downloads the ZIP on a `macos-26` runner, checks the bundled Mach-O files, and
-runs each helper once on a synthetic image with the system Python. It builds and
-tests nothing, so it takes a few minutes of runner time. Mark the release as the
+It runs the tag's own `scripts/` on a `macos-26` runner. It downloads and extracts
+the ZIP, verifies both helpers with `codesign --verify --strict`, and checks the
+bundled Mach-O files. It then draws a scene tilted 2 degrees counterclockwise and
+requires a correction from 1.5 to 2.5 degrees from `image-analysis-helper`, a
+camera-level result from `horizon-helper` and a crop-preview PNG from
+`horizon-helper --preview-degrees`. The script needs only the runner's `python3`
+and its standard library. It builds and tests nothing, so it takes a few minutes
+of runner time. Mark the release as the
 latest only after it passes. GitHub runs manually dispatched workflows only when
 the workflow file is on the default branch.
 

@@ -18,20 +18,27 @@ permissions:
 
 jobs:
   verify:
-    name: Run each helper once on macOS 26
+    name: Run each helper on macOS 26
     runs-on: macos-26
     timeout-minutes: 10
     steps:
-      - name: Check out the check scripts
+      - name: Check out the tag's check scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.tag }}
           sparse-checkout: scripts
-      - name: Download the candidate ZIP
+      - name: Download and extract the candidate ZIP
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern 'BatchAutoStraighten-*-macos-arm64.zip' --dir "$RUNNER_TEMP/candidate"
-      - name: Run each helper once
-        run: python3 scripts/smoke-helpers.py --zip "$RUNNER_TEMP"/candidate/*.zip
+          ditto -x -k "$RUNNER_TEMP"/candidate/*.zip "$RUNNER_TEMP/extracted"
+      - name: Verify both helpers' signatures
+        run: |
+          codesign --verify --strict --verbose=2 \
+            "$RUNNER_TEMP/extracted/BatchAutoStraighten.lrplugin/bin/horizon-helper" \
+            "$RUNNER_TEMP/extracted/BatchAutoStraighten.lrplugin/bin/image-analysis-helper"
+      - name: Run each helper on a synthetic scene
+        run: python3 scripts/smoke-helpers.py --plugin "$RUNNER_TEMP/extracted/BatchAutoStraighten.lrplugin"
