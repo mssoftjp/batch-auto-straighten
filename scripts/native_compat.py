@@ -2,7 +2,8 @@
 
 A newer build machine silently raises the minimum macOS of anything built or
 installed on it. Mach-O files record that minimum, so the assembled bundle is
-checked directly rather than trusting where its parts came from.
+checked directly rather than trusting where its parts came from. Every bundled
+Mach-O file is standalone, so it may load only system libraries.
 """
 from pathlib import Path
 import subprocess
@@ -11,8 +12,7 @@ import subprocess
 MACOS_MINIMUM = '26.0'
 _MACHO_MAGICS = {bytes.fromhex(magic) for magic in
                  ('cffaedfe', 'cefaedfe', 'feedfacf', 'feedface', 'cafebabe', 'bebafeca')}
-_ALLOWED_LOAD_PREFIXES = ('/usr/lib/', '/System/Library/', '@rpath/', '@loader_path/',
-                          '@executable_path/')
+_ALLOWED_LOAD_PREFIXES = ('/usr/lib/', '/System/Library/')
 _LOAD_COMMANDS = {'LC_LOAD_DYLIB', 'LC_LOAD_WEAK_DYLIB', 'LC_REEXPORT_DYLIB',
                   'LC_LAZY_LOAD_DYLIB', 'LC_LOAD_UPWARD_DYLIB'}
 
@@ -66,8 +66,8 @@ def problems(bundle):
 def check_bundle(bundle):
     found = problems(bundle)
     if found:
-        raise ValueError(f'Native code must load on macOS {MACOS_MINIMUM} using only bundled '
-                         'and system libraries:\n' + '\n'.join(found))
+        raise ValueError(f'Native code must load on macOS {MACOS_MINIMUM} using only '
+                         'system libraries:\n' + '\n'.join(found))
 
 
 if __name__ == '__main__':

@@ -32,10 +32,10 @@ def test_rejects_code_built_for_a_newer_macos(tmp_path, monkeypatch):
     monkeypatch.setattr(native_compat, 'MACOS_MINIMUM', '15.0')
     bundle = tmp_path / 'Plugin.lrplugin'
     _compile(tmp_path, bundle / 'bin/tool', '15.0')
-    _compile(tmp_path, bundle / 'bin/runtime/_internal/Python', '26.0', '-dynamiclib')
+    _compile(tmp_path, bundle / 'bin/newer-tool', '26.0')
     with pytest.raises(ValueError) as error:
         native_compat.check_bundle(bundle)
-    assert 'bin/runtime/_internal/Python: requires macOS 26.0' in str(error.value)
+    assert 'bin/newer-tool: requires macOS 26.0' in str(error.value)
     assert 'bin/tool' not in str(error.value)
 
 
@@ -48,6 +48,18 @@ def test_rejects_libraries_outside_the_bundle_and_system(tmp_path):
     with pytest.raises(ValueError) as error:
         native_compat.check_bundle(bundle)
     assert f'bin/tool: loads {external}' in str(error.value)
+
+
+@pytest.mark.parametrize('prefix', ['@rpath', '@loader_path', '@executable_path'])
+def test_rejects_libraries_loaded_relative_to_the_bundle(tmp_path, prefix):
+    bundle = tmp_path / 'Plugin.lrplugin'
+    library = bundle / 'bin/libextra.dylib'
+    _compile(tmp_path, library, native_compat.MACOS_MINIMUM, '-dynamiclib',
+             f'-Wl,-install_name,{prefix}/libextra.dylib')
+    _compile(tmp_path, bundle / 'bin/tool', native_compat.MACOS_MINIMUM, str(library))
+    with pytest.raises(ValueError) as error:
+        native_compat.check_bundle(bundle)
+    assert f'bin/tool: loads {prefix}/libextra.dylib' in str(error.value)
 
 
 def test_every_native_build_uses_the_same_minimum():
