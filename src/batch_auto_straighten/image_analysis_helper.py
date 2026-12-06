@@ -13,6 +13,7 @@ PROCESS_LIMIT_SECONDS = 15
 # Weak vanishing-point fits must agree with the robust vertical-line center.
 # Two degrees is a conservative disagreement bound, not a desired output angle.
 WEAK_GEOMETRY_MAX_MEDIAN_DISAGREEMENT_DEG = 2.0
+MODEL = Path(__file__).with_name("models") / "image-analysis-v1.json"
 
 
 def conflicting_weak_geometry(result: dict) -> bool:
@@ -25,21 +26,16 @@ def conflicting_weak_geometry(result: dict) -> bool:
     # v20_median is stored relative to the vanishing-point diagnostic angle.
     return abs(features["v20_median"]) > WEAK_GEOMETRY_MAX_MEDIAN_DISAGREEMENT_DEG
 
-def analyze(photo_id: str, image: Path, bundle: Path) -> dict:
+def analyze(photo_id: str, image: Path) -> dict:
     started = perf_counter()
     timing = {}
     payload = {"schema": SCHEMA, "id": photo_id, "source": "image_analysis"}
     try:
-        import cv2
-        import numpy as np
         from batch_auto_straighten.image_analysis import load_model, predict_image
 
         timing["imports_seconds"] = perf_counter() - started
         loaded = perf_counter()
-        runtime = json.loads((bundle / "python/runtime.json").read_text())
-        if runtime["opencv_version"] != cv2.__version__ or runtime["numpy_version"] != np.__version__:
-            raise ValueError("image_analysis_runtime_changed")
-        model = load_model(bundle / "models/image-analysis-v1.json")
+        model = load_model(MODEL)
         timing["model_load_seconds"] = perf_counter() - loaded
         predicting = perf_counter()
         result = predict_image(model, image)
@@ -74,7 +70,7 @@ def main():
         raise ValueError("Output must not overwrite an input")
     signal.alarm(PROCESS_LIMIT_SECONDS)
     try:
-        result = analyze(args.id, args.image, args.bundle)
+        result = analyze(args.id, args.image)
         text = json.dumps(result, allow_nan=False) + "\n"
         # Exclusive creation avoids overwriting an input or following a link.
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",

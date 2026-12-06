@@ -15,7 +15,6 @@ import hashlib
 import inspect
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import time
@@ -26,7 +25,6 @@ MINIMAL_CV = ROOT / '.local/opencv-minimal/install/python'
 PROBE = ROOT / '.local/native/bin/image-analysis-probe'
 HELPER = ROOT / '.local/native/bin/image-analysis-helper'
 OUTPUT = ROOT / '.local/native-parity'
-MODEL_PATH = ROOT / 'src/batch_auto_straighten/models/image-analysis-v1.json'
 
 sys.path[:0] = [str(MINIMAL_CV), str(ROOT / 'src')]
 import cv2  # noqa: E402
@@ -34,7 +32,7 @@ import numpy as np  # noqa: E402
 from batch_auto_straighten import (  # noqa: E402
     image_analysis, image_analysis_helper, image_features, image_geometry)
 
-MODEL = image_analysis.load_model(MODEL_PATH)
+MODEL = image_analysis.load_model(image_analysis_helper.MODEL)
 # Lightroom's threshold for leaving a photo as it is: HorizonMath.IMAGE_ANALYSIS_DEADBAND_DEG.
 DEADBAND_DEG = 0.05
 
@@ -486,7 +484,7 @@ def stage(function, *args):
         return {'error': str(error)}
 
 
-def analysis_stages(name, path, image, lines, shape, bundle):
+def analysis_stages(name, path, image, lines, shape):
     """Every stage after segment detection, as the reference computes it from path."""
     return {
         'geometry_sample': stage(geometry_sample, lines, shape),
@@ -497,20 +495,20 @@ def analysis_stages(name, path, image, lines, shape, bundle):
         'features': stage(lambda: floats(image_features.analysis_features(
             path, MODEL['orientation_caps_deg'])[0])),
         'prediction': stage(prediction_stage, path),
-        'payload': image_analysis_helper.analyze(name, path, bundle),
+        'payload': image_analysis_helper.analyze(name, path),
     }
 
 
-def reference(path, bundle):
+def reference(path):
     record = {'image': path.name}
     image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
     if image is None:
         record['decode'] = {'error': f'Cannot read image: {path}'}
-        record['payload'] = image_analysis_helper.analyze(path.name, path, bundle)
+        record['payload'] = image_analysis_helper.analyze(path.name, path)
         return record
     work, lines = image_geometry.detect_segments(image)
     record.update(decode=image_stage(image), resize=image_stage(work), segments=encode(lines))
-    record.update(analysis_stages(path.name, path, image, lines, work.shape, bundle))
+    record.update(analysis_stages(path.name, path, image, lines, work.shape))
     return record
 
 
@@ -528,9 +526,9 @@ def substituted(lines, shape):
         image_features.detect_segments, image_features.cv2 = saved
 
 
-def fuzz_reference(name, height, width, lines, bundle):
+def fuzz_reference(name, height, width, lines):
     with substituted(lines, (height, width)) as work:
-        return {'case': name, **analysis_stages(name, Path(name), work, lines, (height, width), bundle)}
+        return {'case': name, **analysis_stages(name, Path(name), work, lines, (height, width))}
 
 
 def run_probe_cases(probe, path):
@@ -538,16 +536,6 @@ def run_probe_cases(probe, path):
     if result.returncode:
         raise SystemExit(f'{probe} exited with {result.returncode}: {result.stderr.strip()}')
     return {record['case']: record for record in map(json.loads, result.stdout.splitlines())}
-
-
-def make_bundle(directory):
-    """The files image_analysis_helper.analyze loads, for the reference's own runtime."""
-    (directory / 'python').mkdir(parents=True, exist_ok=True)
-    (directory / 'models').mkdir(exist_ok=True)
-    (directory / 'python/runtime.json').write_text(json.dumps(
-        {'opencv_version': cv2.__version__, 'numpy_version': np.__version__}))
-    shutil.copyfile(MODEL_PATH, directory / 'models/image-analysis-v1.json')
-    return directory
 
 
 def run_helper(helper, path, directory):
@@ -754,8 +742,7 @@ def main():
     if not (args.probe.is_file() and args.helper.is_file()):
         raise SystemExit('Run scripts/build-native-probe.py first')
     paths = generate_corpus(args.output / 'corpus')
-    bundle = make_bundle(args.output / 'bundle')
-    expected = [reference(path, bundle) for path in paths]
+    expected = [reference(path) for path in paths]
     actual = run_probe(args.probe, paths)
     (args.output / 'helper').mkdir(exist_ok=True)
     for path, record in zip(paths, expected):
@@ -765,7 +752,7 @@ def main():
     started = time.monotonic()
     cases = list(fuzz_cases(args.fuzz))
     write_cases(cases, args.output / 'fuzz-cases.txt')
-    fuzzed = [fuzz_reference(*case, bundle) for case in cases]
+    fuzzed = [fuzz_reference(*case) for case in cases]
     fuzzed_actual = run_probe_cases(args.probe, args.output / 'fuzz-cases.txt')
     fuzz_seconds = time.monotonic() - started
     for name, records in (('reference', expected + fuzzed),

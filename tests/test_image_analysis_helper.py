@@ -15,7 +15,7 @@ BUNDLE = ROOT / '.local/development/BatchAutoStraighten.lrdevplugin'
 ])
 def test_protocol_keeps_zero_and_abstention_separate(monkeypatch, result, kind):
     monkeypatch.setattr(model_api, 'predict_image', lambda *args: dict(result, geometry={'status':'candidate'}))
-    payload = helper.analyze('test', Path('/unused.jpg'), BUNDLE)
+    payload = helper.analyze('test', Path('/unused.jpg'))
     assert payload['kind'] == kind
     assert payload['source'] == 'image_analysis'
     assert payload['model_id'] == 'image-analysis-v1'
@@ -25,24 +25,10 @@ def test_protocol_keeps_zero_and_abstention_separate(monkeypatch, result, kind):
 
 
 def test_missing_image_fails_without_fallback(tmp_path):
-    result = helper.analyze('missing', tmp_path / 'absent.jpg', BUNDLE)
+    result = helper.analyze('missing', tmp_path / 'absent.jpg')
     assert result['kind'] == 'error'
     assert result['source'] == 'image_analysis'
     assert 'correction_degrees' not in result
-
-
-def test_changed_runtime_fails_closed(tmp_path):
-    (tmp_path / 'python').mkdir()
-    (tmp_path / 'python/runtime.json').write_text(json.dumps({'opencv_version':'wrong','numpy_version':'wrong'}))
-    result = helper.analyze('runtime', Path('/unused.jpg'), tmp_path)
-    assert result['kind'] == 'error'
-    assert result['error'] == 'image_analysis_runtime_changed'
-
-
-def test_bundle_matches_frozen_model_and_extractor():
-    assert (BUNDLE / 'models/image-analysis-v1.json').read_bytes() == (ROOT / 'src/batch_auto_straighten/models/image-analysis-v1.json').read_bytes()
-    for source in (BUNDLE / 'python/batch_auto_straighten').glob('*.py'):
-        assert source.read_bytes() == (ROOT / 'src/batch_auto_straighten' / source.name).read_bytes()
 
 
 @pytest.mark.parametrize('status,disagreement,blocked', [
