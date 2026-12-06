@@ -29,6 +29,7 @@ struct PairSample {
     };
     size_t candidates;              // segments passing the orientation filter, before the cap
     std::vector<Segment> segments;  // longest first, capped
+    std::vector<double> length;     // of each capped segment
     std::optional<Pairs> pairs;     // absent when the reference returns before pairing
 };
 

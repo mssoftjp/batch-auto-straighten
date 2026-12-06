@@ -155,6 +155,7 @@ def sample_stage(record, size):
     """Shape a captured pair sample; pairs stay null when the reference returned early."""
     pairs = record.get('pairs')
     return {'candidates': record['candidates'], 'segments': encode(record['segments']),
+            'length': encode(record['length']),
             'pairs': pairs,
             'chosen': encode(record['chosen']) if pairs is not None and pairs > size else None,
             'ii': encode(record.get('ii')), 'jj': encode(record.get('jj'))}
@@ -163,7 +164,7 @@ def sample_stage(record, size):
 def geometry_sample(lines, shape):
     record = capture(image_geometry.estimate_segments, (lines, shape), {
         'indices = np.argsort(-length,kind="stable")': lambda f: {'candidates': len(f['lines'])},
-        'n = len(lines)': lambda f: {'segments': f['lines']},
+        'n = len(lines)': lambda f: {'segments': f['lines'], 'length': f['length']},
         'if len(ii)>CONFIG["max_pairs"]:': lambda f: {'pairs': len(f['ii'])},
         'q = (t[ii]-t[jj])/(c[ii]-c[jj])': lambda f: {
             'chosen': f.get('chosen'), 'ii': f['ii'], 'jj': f['jj']},
@@ -174,7 +175,7 @@ def geometry_sample(lines, shape):
 def features_sample(image):
     record = capture(image_features.horizontal_families, (image,), {
         "idx=np.argsort(-length,kind='stable')[:1200]": lambda f: {'candidates': len(f['segments'])},
-        'n=len(segments)': lambda f: {'segments': f['segments']},
+        'n=len(segments)': lambda f: {'segments': f['segments'], 'length': f['length']},
         'if len(ii)>4096:': lambda f: {'pairs': len(f['ii'])},
         # idx holds the drawn sample only when the line above drew one.
         'vp=np.cross(lines[ii],lines[jj])': lambda f: {

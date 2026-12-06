@@ -47,8 +47,8 @@ def test_probe_matches_reference_on_every_corpus_branch(tmp_path):
 
 def test_parity_reports_a_differing_stage(tmp_path):
     altered = tmp_path / 'altered-probe'
-    altered.write_text(f'#!/bin/sh\n"{_probe()}" "$@" | sed \'s/"pairs": 2641,/"pairs": 2640,/\'\n')
+    altered.write_text(f'#!/bin/sh\n"{_probe()}" "$@" | sed \'s/"candidates": /&1/\'\n')
     altered.chmod(0o755)
     result = _parity(altered, tmp_path)
     assert result.returncode == 1
-    assert 'boundary-1600.jpg: geometry_sample.pairs: 2641 != 2640' in result.stdout
+    assert re.search(r'\.jpg: geometry_sample\.candidates: (\d+) != 1\1\n', result.stdout), result.stdout

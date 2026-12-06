@@ -54,6 +54,10 @@ std::string segments_array(const std::vector<Segment>& segments) {
     return array("<f8", {segments.size(), 4}, segments.data(), segments.size() * sizeof(Segment));
 }
 
+std::string values_array(const std::vector<double>& values) {
+    return array("<f8", {values.size()}, values.data(), values.size() * sizeof(double));
+}
+
 std::string indices_array(const std::vector<int64_t>& values) {
     return array("<i8", {values.size()}, values.data(), values.size() * sizeof(int64_t));
 }
@@ -68,7 +72,8 @@ std::string image_stage(const cv::Mat& image) {
 
 std::string sample_stage(const PairSample& sample) {
     std::string json = "{\"candidates\": " + std::to_string(sample.candidates) +
-                       ", \"segments\": " + segments_array(sample.segments);
+                       ", \"segments\": " + segments_array(sample.segments) +
+                       ", \"length\": " + values_array(sample.length);
     if (!sample.pairs) return json + ", \"pairs\": null, \"chosen\": null, \"ii\": null, \"jj\": null}";
     const PairSample::Pairs& pairs = *sample.pairs;
     return json + ", \"pairs\": " + std::to_string(pairs.filtered) +

@@ -59,8 +59,11 @@ PairSample::Pairs sample_pairs(size_t n, Separated separated, int64_t size) {
 
 PairSample capped(const std::vector<Segment>& kept, const std::vector<double>& length,
                   size_t cap) {
-    PairSample sample{kept.size(), {}, std::nullopt};
-    for (size_t i : longest_first(length, cap)) sample.segments.push_back(kept[i]);
+    PairSample sample{kept.size(), {}, {}, std::nullopt};
+    for (size_t i : longest_first(length, cap)) {
+        sample.segments.push_back(kept[i]);
+        sample.length.push_back(length[i]);
+    }
     return sample;
 }
 
