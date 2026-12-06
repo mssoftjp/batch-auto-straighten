@@ -16,6 +16,17 @@ Copyright 1997-2018 by Dave Coffin
 License: dcraw unrestricted code; all non-Foveon code is free for all uses.
 The Foveon RESTRICTED functions are not used or included.
 
+NumPy random sampling port
+--------------------------
+File: src/native/rng.cpp (SeedSequence, PCG64 and Generator.choice from NumPy 2.5.3)
+Source: https://github.com/numpy/numpy/tree/v2.5.3/numpy/random
+License: SeedSequence and PCG64 MIT; numpy.random NCSA or BSD 3-Clause;
+NumPy BSD 3-Clause
+Copyright (c) 2015 Melissa E. O'Neill; Copyright 2014 Melissa O'Neill;
+Copyright 2015 Robert Kern; Copyright (c) 2019 Kevin Sheppard;
+Copyright (c) 2005-2025, NumPy Developers
+Notice: licenses/numpy-random-LICENSE.txt
+
 Runtime dependencies
 --------------------
 These dependencies are not bundled in the source distribution. The macOS

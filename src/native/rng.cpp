@@ -1,6 +1,7 @@
 // Port of NumPy 2.5.3 numpy/random: bit_generator.pyx (SeedSequence),
 // src/pcg64/pcg64.{h,c}, src/distributions/distributions.c
 // (random_bounded_uint64) and _generator.pyx (choice, _shuffle_int).
+// Notices: licenses/numpy-random-LICENSE.txt
 #include "rng.hpp"
 
 #include <algorithm>
