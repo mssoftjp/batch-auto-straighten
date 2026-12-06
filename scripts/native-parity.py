@@ -3,7 +3,8 @@
 Development only; neither this script nor the probe ships. The reference runs
 with the minimal OpenCV build that the probe links, on a synthetic JPEG corpus
 generated here and on generated segment sets that bypass the line detector.
-Together they must reach every branch in BRANCHES.
+The images and the fixed segment cases must reach every branch in BRANCHES
+by themselves, so coverage never depends on the number of fuzz cases.
 
 Stage values are JSON. Arrays and floats travel as typed little-endian bytes,
 so exact stages compare bits, not decimal text.
@@ -327,6 +328,18 @@ def fuzz_case(kind, rng, height, width):
 
 FUZZ_KINDS = ('scene', 'jittered', 'near-deadband', 'duplicates', 'tied-angles', 'collinear',
               'degenerate', 'steep', 'bimodal', 'non-finite')
+# Segment cases for branches no corpus image reaches, each drawn from its own
+# seed: name: (kind, seed, height, width).
+FIXED_CASES = {
+    # A predicted angle of -26.7 degrees, which predict_image rejects.
+    'collinear-beyond-15': ('collinear', 2, 1200, 1600),
+}
+
+
+def fixed_cases():
+    for name, (kind, seed, height, width) in FIXED_CASES.items():
+        lines = fuzz_case(kind, np.random.default_rng(seed), height, width)
+        yield name, height, width, np.asarray(lines, float).reshape(-1, 4)
 
 
 def fuzz_cases(count, seed=0):
@@ -750,7 +763,7 @@ def main():
         if path.name in actual:
             actual[path.name]['helper'] = run_helper(args.helper, path, args.output / 'helper')
     started = time.monotonic()
-    cases = list(fuzz_cases(args.fuzz))
+    cases = [*fixed_cases(), *fuzz_cases(args.fuzz)]
     write_cases(cases, args.output / 'fuzz-cases.txt')
     fuzzed = [fuzz_reference(*case) for case in cases]
     fuzzed_actual = run_probe_cases(args.probe, args.output / 'fuzz-cases.txt')
@@ -766,36 +779,40 @@ def main():
           f'{"vert":>5} {"pairs":>8} {"geometry":<12}  {"horiz":>5} {"pairs":>8} {"features":<12}'
           f'  outcome')
     failures, worst, flips = [], {stage: [0.0] for stage in STAGES}, []
-    images, fuzz = {}, {}
+    corpus, fuzz = {}, {}
     for record in expected:
         print(summary_row(record))
         for branch in branches(record):
-            images.setdefault(branch, []).append(record['image'])
+            corpus.setdefault(branch, []).append(record['image'])
         failures += compare(record['image'], record, actual.get(record['image']), worst, flips)
     for record in fuzzed:
         for branch in branches(record):
-            fuzz[branch] = fuzz.get(branch, 0) + 1
+            if record['case'] in FIXED_CASES:
+                corpus.setdefault(branch, []).append(record['case'])
+            else:
+                fuzz[branch] = fuzz.get(branch, 0) + 1
         failures += compare(record['case'], record, fuzzed_actual.get(record['case']), worst, flips)
-    kinds = {kind: sum(record['payload']['kind'] == kind for record in fuzzed)
+    random = fuzzed[len(FIXED_CASES):]
+    kinds = {kind: sum(record['payload']['kind'] == kind for record in random)
              for kind in ('horizon', 'none', 'error')}
-    print(f'\n{len(fuzzed)} fuzz cases in {fuzz_seconds:.1f} s: ' +
+    print(f'\n{len(random)} fuzz cases in {fuzz_seconds:.1f} s: ' +
           ', '.join(f'{count} {kind}' for kind, count in kinds.items()))
     print('\nlargest float difference per stage (tolerance):')
     for stage, tolerance in STAGES.items():
         print(f'  {stage:<22} {worst[stage][0]:.3g} ({"exact" if tolerance is None else tolerance})')
     print(f'vanishing points compared after a sign flip: {len(flips)}')
-    print('\nbranches (images; fuzz cases):')
+    print('\nbranches (images and fixed segment cases; fuzz cases):')
     for branch in BRANCHES:
-        reached = ', '.join(images.get(branch, [])) or '-'
+        reached = ', '.join(corpus.get(branch, [])) or '-'
         print(f'  {branch:<38} {reached}; {fuzz.get(branch, 0)}'
-              f'{"" if branch in images or branch in fuzz else "  NOT REACHED"}')
-    failures += [f'neither the corpus nor the fuzz cases reach {branch}' for branch in BRANCHES
-                 if branch not in images and branch not in fuzz]
+              f'{"" if branch in corpus else "  NOT REACHED"}')
+    failures += [f'no image or fixed segment case reaches {branch}' for branch in BRANCHES
+                 if branch not in corpus]
     if failures:
         print('\nfailures:', *failures[:50], sep='\n  ')
         raise SystemExit(1)
-    print(f'\n{len(expected)} images and {len(fuzzed)} fuzz cases match the reference in every '
-          f'stage: {", ".join(STAGES)}')
+    print(f'\n{len(expected)} images, {len(FIXED_CASES)} fixed and {len(random)} fuzz segment cases '
+          f'match the reference in every stage: {", ".join(STAGES)}')
 
 
 if __name__ == '__main__':

@@ -233,13 +233,15 @@ runs the reference with the same minimal OpenCV build. It then compares each
 stage the probe prints, from decoding through the estimates, features and
 prediction to the helper payload, then runs the helper itself on each image.
 The corpus includes grayscale and color JPEGs, an EXIF-rotated image,
-perspective scenes, and an empty and a corrupt file. A fuzzer then feeds
-generated segment sets past the line detector into both sides: 300 cases by
-default, or `--fuzz N`. The run reports the largest difference in each stage and
-counts vanishing points that match only after a sign flip. Stages match exactly
-unless `STAGES` sets a tolerance. The run fails if neither the images nor the
-fuzz cases reach a branch in `BRANCHES`. Both stage dumps are kept beside the
-corpus.
+perspective scenes, and an empty and a corrupt file. Generated segment sets
+then go past the line detector into both sides: the fixed cases in
+`FIXED_CASES`, each from its own seed, and 300 fuzz cases by default, or
+`--fuzz N`. The run reports the largest difference in each stage and counts
+vanishing points that match only after a sign flip. Stages match exactly unless
+`STAGES` sets a tolerance. The run fails if the images and the fixed cases do
+not reach every branch in `BRANCHES`, so coverage never depends on the fuzz
+count; add a fixed case when a new branch needs one. Both stage dumps are kept
+beside the corpus.
 
 The helper takes exactly `--id ID --image PATH --output PATH`; the model is
 compiled in. It writes the payload to a new file beside `PATH` and renames it
@@ -253,5 +255,8 @@ passes its payloads through `HelperProtocol.lua`.
 `tests/test_native_rng.py` compiles the port of NumPy's `choice` and compares it
 with `tests/data/numpy-choice.json`. Run that file directly to regenerate the
 fixture after a NumPy upgrade. `tests/test_native_model.py` checks that the
-generator rejects every model `load_model` rejects. `tests/test_native_parity.py`
-runs the harness and is skipped when the minimal OpenCV build is absent.
+generator rejects every model `load_model` rejects. `tests/test_native_round.py`
+checks the port of Python's `round(x, 1)` on the values where rounding `x * 10`
+instead gives another result, which the fuzzer is too unlikely to hit.
+`tests/test_native_parity.py` runs the harness and is skipped when the minimal
+OpenCV build is absent.
