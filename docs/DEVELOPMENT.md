@@ -15,7 +15,7 @@ src/
     models/                 Runtime model used by that package
   installer/                Offline installation guide included in the DMG
 scripts/                    Build, version, release and publication tools
-tests/                      Python and Lua regression tests
+tests/                      Python, Lua and native regression tests
 docs/                       Development and release guides
 licenses/                   Third-party license texts copied into releases
 README.md                   User guide, English first with Japanese translation
@@ -207,3 +207,30 @@ English and Japanese translation keys and format arguments in sync, and remove
 both translations when a key is no longer used. Reload the built plug-in in
 Lightroom to check labels and tooltips; automated checks cannot confirm that the
 UI looks right.
+
+## Native image-analysis port
+
+The C++ files in `src/native/` port the image analysis and are checked against the
+Python package, which stays the reference. The port repeats NumPy's float64
+operations one at a time, so it is built with `-ffp-contract=off`. Its probe is
+for development only and does not ship. Build it and compare it with the
+reference:
+
+```sh
+.venv/bin/python scripts/build-minimal-opencv.py
+.venv/bin/python scripts/build-native-probe.py
+.venv/bin/python scripts/native-parity.py
+```
+
+`build-native-probe.py` links the static OpenCV through its CMake package files
+and writes `.local/native/bin/image-analysis-probe`. `native-parity.py` writes a
+synthetic JPEG corpus to `.local/native-parity/` and runs the reference with the
+same minimal OpenCV build. It then compares each stage the probe prints, from
+decoding to the two pair samples. Stages match exactly unless `STAGES` sets a
+tolerance, and the run fails if the corpus misses a branch in `BRANCHES`. Both
+stage dumps are kept beside the corpus.
+
+`tests/test_native_rng.py` compiles the port of NumPy's `choice` and compares it
+with `tests/data/numpy-choice.json`. Run that file directly to regenerate the
+fixture after a NumPy upgrade. `tests/test_native_parity.py` runs the harness and
+is skipped when the minimal OpenCV build is absent.

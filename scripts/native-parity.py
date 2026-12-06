@@ -1,0 +1,324 @@
+"""Compare the native probe with the Python reference, stage by stage.
+
+Development only; neither this script nor the probe ships. The reference runs
+with the minimal OpenCV build that the probe links, on a synthetic JPEG corpus
+generated here, and the corpus must reach every branch in BRANCHES.
+
+Stage values are JSON. Arrays and floats travel as typed little-endian bytes,
+so exact stages compare bits, not decimal text.
+"""
+import argparse
+import hashlib
+import inspect
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+MINIMAL_CV = ROOT / '.local/opencv-minimal/install/python'
+PROBE = ROOT / '.local/native/bin/image-analysis-probe'
+OUTPUT = ROOT / '.local/native-parity'
+
+sys.path[:0] = [str(MINIMAL_CV), str(ROOT / 'src')]
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+from batch_auto_straighten import image_features, image_geometry  # noqa: E402
+
+# Pipeline order. None compares every value exactly; a number is the absolute
+# tolerance for floating-point values in that stage.
+STAGES = {
+    'decode': None,
+    'resize': None,
+    'segments': None,
+    'geometry_sample': None,
+    'features_sample': None,
+}
+
+# Reference call sites of default_rng(0).choice(pairs, size, replace=False).
+SAMPLE_SIZES = {'geometry': 2048, 'features': 4096}
+SEGMENT_CAPS = {'geometry': 2048, 'features': 1200}
+REGIMES = ('early-return', 'no-sample', 'floyd-small', 'tail-shuffle', 'floyd-large')
+BRANCHES = ('resize:none', 'resize:scaled', 'segments:none', 'segments:few',
+            *(f'{site}:cap' for site in SAMPLE_SIZES),
+            *(f'{site}:{regime}' for site in SAMPLE_SIZES for regime in REGIMES))
+
+# name: (height, width, seed, line families). A family is
+# (count, angle in degrees from horizontal, angle jitter, length range in pixels).
+VERTICAL, HORIZONTAL = 90, 0
+CORPUS = {
+    'blank': (900, 1200, 1, ()),
+    'sparse': (1000, 1500, 2, ((2, VERTICAL, 4, (300, 500)),)),
+    'light': (1100, 1400, 3, ((12, VERTICAL, 10, (200, 400)),
+                              (14, HORIZONTAL, 25, (200, 400)))),
+    'boundary-1600': (1200, 1600, 4, ((25, VERTICAL, 12, (200, 420)),
+                                      (30, HORIZONTAL, 25, (150, 400)))),
+    'scaled-tail': (1800, 2400, 5, ((80, VERTICAL, 12, (250, 600)),
+                                    (100, HORIZONTAL, 30, (250, 600)))),
+    'dense-vertical': (2400, 3200, 6, ((2000, VERTICAL, 10, (90, 150)),
+                                       (60, HORIZONTAL, 25, (300, 700)))),
+    'dense-horizontal': (1600, 1200, 7, ((950, HORIZONTAL, 30, (70, 120)),
+                                         (18, VERTICAL, 10, (200, 500)))),
+    'half-even': (3200, 2401, 8, ((260, VERTICAL, 15, (200, 500)),
+                                  (450, HORIZONTAL, 40, (150, 500)))),
+}
+
+
+def synthesize(height, width, seed, families):
+    """Return deterministic JPEG bytes: a lit gradient, dark lines and sensor noise."""
+    rng = np.random.default_rng(seed)
+    image = np.tile(np.linspace(150, 215, width), (height, 1))
+    image += np.linspace(-10, 10, height)[:, None]
+    image = image.astype(np.uint8)
+    for count, angle, jitter, (shortest, longest) in families:
+        for _ in range(count):
+            theta = np.radians(angle + rng.uniform(-jitter, jitter))
+            centre = rng.uniform((0, 0), (width, height))
+            half = rng.uniform(shortest, longest) / 2 * np.array([np.cos(theta), np.sin(theta)])
+            # Four fractional bits keep endpoints off the pixel grid.
+            a, b = (np.round((centre + sign * half) * 16).astype(int) for sign in (-1, 1))
+            cv2.line(image, tuple(map(int, a)), tuple(map(int, b)), int(rng.integers(20, 90)),
+                     int(rng.integers(1, 4)), cv2.LINE_AA, 4)
+    noisy = image + rng.normal(0, 3, image.shape)
+    ok, data = cv2.imencode('.jpg', np.clip(noisy, 0, 255).astype(np.uint8),
+                            [cv2.IMWRITE_JPEG_QUALITY, 92])
+    assert ok
+    return data.tobytes()
+
+
+def generate_corpus(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for name, (height, width, seed, families) in CORPUS.items():
+        path = directory / f'{name}.jpg'
+        path.write_bytes(synthesize(height, width, seed, families))
+        paths.append(path)
+    return paths
+
+
+def encode(value):
+    """Typed little-endian array, or None for a stage value the code never reached."""
+    if value is None:
+        return None
+    array = np.asarray(value)
+    array = array.astype(array.dtype.newbyteorder('<'), copy=False)
+    return {'dtype': array.dtype.str, 'shape': list(array.shape), 'hex': array.tobytes().hex()}
+
+
+def decode(field):
+    data = np.frombuffer(bytes.fromhex(field['hex']), dtype=np.dtype(field['dtype']))
+    return data.reshape(field['shape'])
+
+
+class _Captured(Exception):
+    pass
+
+
+def capture(function, args, probes):
+    """Run a reference function, recording probe(locals) when each marked line is reached.
+
+    Each marker must occur once in the function's source. The function stops as
+    soon as every marker has been reached; markers after an early return stay absent.
+    """
+    source, first = inspect.getsourcelines(function)
+    at = {}
+    for marker, probe in probes.items():
+        hits = [first + i for i, line in enumerate(source) if marker in line]
+        if len(hits) != 1:
+            raise RuntimeError(f'{function.__name__}: marker must occur once: {marker}')
+        at[hits[0]] = (marker, probe)
+    seen = {}
+
+    def local(frame, event, arg):
+        if event == 'line' and frame.f_lineno in at and at[frame.f_lineno][0] not in seen:
+            marker, probe = at[frame.f_lineno]
+            seen[marker] = probe(frame.f_locals)
+            if len(seen) == len(at):
+                raise _Captured
+        return local
+
+    code = function.__code__
+    sys.settrace(lambda frame, event, arg: local if frame.f_code is code else None)
+    try:
+        function(*args)
+    except _Captured:
+        pass
+    finally:
+        sys.settrace(None)
+    record = {}
+    for values in seen.values():
+        record.update(values)
+    return record
+
+
+def sample_stage(record, size):
+    """Shape a captured pair sample; pairs stay null when the reference returned early."""
+    pairs = record.get('pairs')
+    return {'candidates': record['candidates'], 'segments': encode(record['segments']),
+            'pairs': pairs,
+            'chosen': encode(record['chosen']) if pairs is not None and pairs > size else None,
+            'ii': encode(record.get('ii')), 'jj': encode(record.get('jj'))}
+
+
+def geometry_sample(lines, shape):
+    record = capture(image_geometry.estimate_segments, (lines, shape), {
+        'indices = np.argsort(-length,kind="stable")': lambda f: {'candidates': len(f['lines'])},
+        'n = len(lines)': lambda f: {'segments': f['lines']},
+        'if len(ii)>CONFIG["max_pairs"]:': lambda f: {'pairs': len(f['ii'])},
+        'q = (t[ii]-t[jj])/(c[ii]-c[jj])': lambda f: {
+            'chosen': f.get('chosen'), 'ii': f['ii'], 'jj': f['jj']},
+    })
+    return sample_stage(record, SAMPLE_SIZES['geometry'])
+
+
+def features_sample(image):
+    record = capture(image_features.horizontal_families, (image,), {
+        "idx=np.argsort(-length,kind='stable')[:1200]": lambda f: {'candidates': len(f['segments'])},
+        'n=len(segments)': lambda f: {'segments': f['segments']},
+        'if len(ii)>4096:': lambda f: {'pairs': len(f['ii'])},
+        # idx holds the drawn sample only when the line above drew one.
+        'vp=np.cross(lines[ii],lines[jj])': lambda f: {
+            'chosen': f['idx'], 'ii': f['ii'], 'jj': f['jj']},
+    })
+    return sample_stage(record, SAMPLE_SIZES['features'])
+
+
+def image_stage(image):
+    return {'height': image.shape[0], 'width': image.shape[1],
+            'sha256': hashlib.sha256(np.ascontiguousarray(image).tobytes()).hexdigest()}
+
+
+def reference(path):
+    image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    if image is None:
+        raise ValueError(f'Cannot read image: {path}')
+    work, lines = image_geometry.detect_segments(image)
+    return {'image': path.name, 'decode': image_stage(image), 'resize': image_stage(work),
+            'segments': encode(lines),
+            'geometry_sample': geometry_sample(lines, work.shape),
+            'features_sample': features_sample(image)}
+
+
+def run_probe(probe, paths):
+    result = subprocess.run([str(probe), *map(str, paths)], capture_output=True, text=True)
+    if result.returncode:
+        raise SystemExit(f'{probe} exited with {result.returncode}: {result.stderr.strip()}')
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    return {Path(record['image']).name: record for record in records}
+
+
+def differences(where, expected, actual, tolerance):
+    """Yield one description per differing value."""
+    if isinstance(expected, dict) and 'hex' in expected:
+        if not (isinstance(actual, dict) and 'hex' in actual):
+            yield f'{where}: expected an array, got {type(actual).__name__}'
+            return
+        if (expected['dtype'], expected['shape']) != (actual['dtype'], actual['shape']):
+            yield (f'{where}: {expected["dtype"]}{expected["shape"]} != '
+                   f'{actual["dtype"]}{actual["shape"]}')
+            return
+        a, b = decode(expected).ravel(), decode(actual).ravel()
+        if tolerance is None or a.dtype.kind != 'f':
+            differ = a.view(f'u{a.itemsize}') != b.view(f'u{b.itemsize}')
+        else:
+            differ = ~((np.abs(a - b) <= tolerance) | (np.isnan(a) & np.isnan(b)))
+        if differ.any():
+            i = int(np.flatnonzero(differ)[0])
+            yield (f'{where}: {int(differ.sum())} of {a.size} differ; '
+                   f'first at flat index {i}: {a[i]!r} != {b[i]!r}')
+    elif isinstance(expected, dict):
+        if not isinstance(actual, dict) or expected.keys() != actual.keys():
+            yield f'{where}: keys {sorted(expected)} != {sorted(actual or {})}'
+            return
+        for key in expected:
+            yield from differences(f'{where}.{key}', expected[key], actual[key], tolerance)
+    elif isinstance(expected, float) and tolerance is not None:
+        if not isinstance(actual, (int, float)) or not abs(expected - actual) <= tolerance:
+            yield f'{where}: {expected!r} != {actual!r}'
+    elif expected != actual or type(expected) is not type(actual):
+        yield f'{where}: {expected!r} != {actual!r}'
+
+
+def regime(pairs, size):
+    """Branch of Generator.choice(pairs, size, replace=False) in NumPy 2.5.3."""
+    if pairs is None:
+        return 'early-return'
+    if pairs <= size:
+        return 'no-sample'
+    if pairs > 10000 and size > pairs // 50:
+        return 'tail-shuffle'
+    return 'floyd-small' if pairs <= 10000 else 'floyd-large'
+
+
+def branches(record):
+    hit = {'resize:scaled' if record['resize'] != record['decode'] else 'resize:none'}
+    segments = record['segments']['shape'][0]
+    if segments == 0:
+        hit.add('segments:none')
+    if segments < 8:
+        hit.add('segments:few')
+    for site, size in SAMPLE_SIZES.items():
+        sample = record[f'{site}_sample']
+        if sample['candidates'] > SEGMENT_CAPS[site]:
+            hit.add(f'{site}:cap')
+        hit.add(f'{site}:{regime(sample["pairs"], size)}')
+    return hit
+
+
+def summary_row(record):
+    def size(stage):
+        return f'{record[stage]["width"]}x{record[stage]["height"]}'
+
+    def sample(site):
+        stage = record[f'{site}_sample']
+        pairs = '-' if stage['pairs'] is None else stage['pairs']
+        return f'{stage["candidates"]:>5} {pairs:>8} {regime(stage["pairs"], SAMPLE_SIZES[site]):<12}'
+    return (f'{record["image"]:<22} {size("decode"):>9} {size("resize"):>9} '
+            f'{record["segments"]["shape"][0]:>6}  {sample("geometry")}  {sample("features")}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--probe', type=Path, default=PROBE)
+    parser.add_argument('--output', type=Path, default=OUTPUT,
+                        help='Directory for the corpus and both stage dumps')
+    args = parser.parse_args()
+    if not Path(cv2.__file__).resolve().is_relative_to(MINIMAL_CV.resolve()):
+        raise SystemExit('Run scripts/build-minimal-opencv.py first')
+    if not args.probe.is_file():
+        raise SystemExit('Run scripts/build-native-probe.py first')
+    paths = generate_corpus(args.output / 'corpus')
+    expected = [reference(path) for path in paths]
+    actual = run_probe(args.probe, paths)
+    for name, records in (('reference', expected), ('probe', list(actual.values()))):
+        with open(args.output / f'{name}.jsonl', 'w') as stream:
+            stream.writelines(json.dumps(record) + '\n' for record in records)
+
+    print(f'reference: {Path(cv2.__file__).parent.relative_to(ROOT)} (OpenCV {cv2.__version__}),'
+          f' NumPy {np.__version__}')
+    print(f'{"image":<22} {"decoded":>9} {"work":>9} {"segs":>6}  '
+          f'{"vert":>5} {"pairs":>8} {"geometry":<12}  {"horiz":>5} {"pairs":>8} {"features":<12}')
+    failures, reached = [], {}
+    for record in expected:
+        print(summary_row(record))
+        for branch in branches(record):
+            reached.setdefault(branch, []).append(record['image'])
+        probe = actual.get(record['image'])
+        for stage, tolerance in STAGES.items():
+            if probe is None or stage not in probe:
+                failures.append(f'{record["image"]}: {stage}: missing from probe output')
+                continue
+            for difference in differences(stage, record[stage], probe[stage], tolerance):
+                failures.append(f'{record["image"]}: {difference}')
+    print('\nbranches:')
+    for branch in BRANCHES:
+        print(f'  {branch:<22} {", ".join(reached.get(branch, [])) or "NOT REACHED"}')
+    failures += [f'corpus never reaches {branch}' for branch in BRANCHES if branch not in reached]
+    if failures:
+        print('\nfailures:', *failures, sep='\n  ')
+        raise SystemExit(1)
+    print(f'\n{len(expected)} images match the reference in every stage: {", ".join(STAGES)}')
+
+
+if __name__ == '__main__':
+    main()

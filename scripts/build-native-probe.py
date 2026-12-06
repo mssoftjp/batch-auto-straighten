@@ -1,0 +1,56 @@
+"""Build the development-only native parity probe against the minimal static OpenCV.
+
+CMake derives the link line from the OpenCV install's package files. The probe
+must load on MACOS_MINIMUM and must not record local paths.
+"""
+import importlib.util
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+from native_compat import MACOS_MINIMUM, check_bundle  # noqa: E402
+OPENCV = ROOT / '.local/opencv-minimal/install/lib/cmake/opencv5'
+BUILD = ROOT / '.local/native/build'
+BIN = ROOT / '.local/native/bin'
+PROBE = BIN / 'image-analysis-probe'
+
+
+def prefix_map_flag():
+    spec = importlib.util.spec_from_file_location('opencv_build', ROOT / 'scripts/build-minimal-opencv.py')
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    return builder.prefix_map_flag(ROOT)
+
+
+def cmake_options():
+    return {
+        'CMAKE_BUILD_TYPE': 'Release',
+        'CMAKE_MAKE_PROGRAM': Path(sys.executable).parent / 'ninja',
+        'CMAKE_OSX_ARCHITECTURES': 'arm64',
+        'CMAKE_OSX_DEPLOYMENT_TARGET': MACOS_MINIMUM,
+        # NumPy rounds every operation; a fused multiply-add would change results.
+        'CMAKE_CXX_FLAGS': f'{prefix_map_flag()} -ffp-contract=off',
+        'CMAKE_RUNTIME_OUTPUT_DIRECTORY': BIN,
+        'OpenCV_DIR': OPENCV,
+    }
+
+
+def main():
+    if not (OPENCV / 'OpenCVConfig.cmake').is_file():
+        raise SystemExit('Run scripts/build-minimal-opencv.py first')
+    cmake = Path(sys.executable).parent / 'cmake'
+    subprocess.run([str(cmake), '-S', str(ROOT / 'src/native'), '-B', str(BUILD), '-G', 'Ninja',
+                    *[f'-D{k}={v}' for k, v in cmake_options().items()]], check=True)
+    subprocess.run([str(cmake), '--build', str(BUILD)], check=True)
+    check_bundle(BIN)
+    binary = PROBE.read_bytes()
+    for path in (b'/Users/', str(ROOT).encode()):
+        if path in binary:
+            raise SystemExit(f'{PROBE} records a local path: {path.decode()}')
+    print(PROBE)
+
+
+if __name__ == '__main__':
+    main()
