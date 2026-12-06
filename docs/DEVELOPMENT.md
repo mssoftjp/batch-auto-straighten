@@ -179,6 +179,8 @@ uv pip install --python .venv/bin/python -e '.[dev,package]'
 ```
 
 Rebuild the OpenCV runtime after changing the Python environment.
+`scripts/smoke-helpers.py --zip PATH` extracts a ZIP and runs each helper once on a
+synthetic image using only the standard library.
 
 In Lightroom Classic's Plug-in Manager, add
 `.local/development/BatchAutoStraighten.lrdevplugin`. After editing source, build

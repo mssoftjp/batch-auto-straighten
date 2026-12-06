@@ -147,6 +147,24 @@ directory. Match the tag to the saved `source_commit` and version, and complete
 the public-history check before pushing. GitHub-generated source archives contain
 source code, not the installable signed plug-in.
 
+## Check the oldest supported macOS
+
+The build Mac usually runs a newer macOS than some users. Packaging rejects
+native code that requires a newer macOS than `MACOS_MINIMUM`, but only running the
+exact ZIP on that macOS shows that it loads there. Publish the exported assets as
+a GitHub pre-release, then run the read-only **Release candidate check** workflow
+once with its tag:
+
+```sh
+gh workflow run verify-release.yml -f tag=vX.Y.Z
+```
+
+It downloads the ZIP on a `macos-26` runner, checks the bundled Mach-O files, and
+runs each helper once on a synthetic image with the system Python. It builds and
+tests nothing, so it takes a few minutes of runner time. Mark the release as the
+latest only after it passes. GitHub runs manually dispatched workflows only when
+the workflow file is on the default branch.
+
 ## Check first use before publication
 
 Use a fresh Mac or VM that has never run this plug-in. Download the exact

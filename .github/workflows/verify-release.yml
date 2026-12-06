@@ -1,0 +1,37 @@
+name: Release candidate check
+
+run-name: Run ${{ inputs.tag }} on macOS 26
+
+# Runs the exact published ZIP on the oldest supported macOS. It only reads:
+# no build, no tests, no release changes. Publish the candidate as a pre-release,
+# run this once, and mark it as the latest release only after it passes.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag whose ZIP to check, for example v0.18.9
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Run each helper once on macOS 26
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Check out the check scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: scripts
+      - name: Download the candidate ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'BatchAutoStraighten-*-macos-arm64.zip' --dir "$RUNNER_TEMP/candidate"
+      - name: Run each helper once
+        run: python3 scripts/smoke-helpers.py --zip "$RUNNER_TEMP"/candidate/*.zip
