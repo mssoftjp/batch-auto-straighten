@@ -234,10 +234,15 @@ The C++ code takes every configuration constant from that header.
 `native-parity.py` writes a synthetic JPEG corpus to `.local/native-parity/` and
 runs the reference with the same minimal OpenCV build. It then compares each
 stage the probe prints, from decoding through the estimates, features and
-prediction to the helper payload, then runs the helper itself on each image. It
-reports the largest difference in each stage. Stages match exactly unless
-`STAGES` sets a tolerance, and the run fails if the corpus misses a branch in
-`BRANCHES`. Both stage dumps are kept beside the corpus.
+prediction to the helper payload, then runs the helper itself on each image.
+The corpus includes grayscale and color JPEGs, an EXIF-rotated image,
+perspective scenes, and an empty and a corrupt file. A fuzzer then feeds
+generated segment sets past the line detector into both sides: 300 cases by
+default, or `--fuzz N`. The run reports the largest difference in each stage and
+counts vanishing points that match only after a sign flip. Stages match exactly
+unless `STAGES` sets a tolerance. The run fails if neither the images nor the
+fuzz cases reach a branch in `BRANCHES`. Both stage dumps are kept beside the
+corpus.
 
 The helper takes exactly `--id ID --image PATH --output PATH`; the model is
 compiled in. It writes the payload to a new file beside `PATH` and renames it
