@@ -30,3 +30,9 @@ target_link_libraries(image-analysis PUBLIC ${OpenCV_LIBS} "-framework Accelerat
 # Development-only parity probe; it does not ship.
 add_executable(image-analysis-probe probe.cpp)
 target_link_libraries(image-analysis-probe PRIVATE image-analysis)
+
+# The helper Lightroom runs. Unused code, the debug map, which records build
+# paths, and frameworks it never calls (OpenCV adds AppKit) are left out.
+add_executable(image-analysis-helper helper.cpp)
+target_link_libraries(image-analysis-helper PRIVATE image-analysis)
+target_link_options(image-analysis-helper PRIVATE -dead_strip -Wl,-dead_strip_dylibs -Wl,-S)

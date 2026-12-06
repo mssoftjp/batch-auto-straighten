@@ -212,8 +212,10 @@ UI looks right.
 
 The C++ files in `src/native/` port the image analysis and are checked against the
 Python package, which stays the reference. The port repeats NumPy's float64
-operations one at a time, so it is built with `-ffp-contract=off`. Its probe is
-for development only and does not ship. Build it and compare it with the
+operations one at a time, so it is built with `-ffp-contract=off`, and makes
+the same Accelerate BLAS and LAPACK calls as NumPy. It builds two programs: the
+`image-analysis-helper` that Lightroom runs, and a probe that prints every
+intermediate stage, for development only. Build both and compare them with the
 reference:
 
 ```sh
@@ -223,7 +225,7 @@ reference:
 ```
 
 `build-native-probe.py` links the static OpenCV through its CMake package files
-and writes `.local/native/bin/image-analysis-probe`. The build first runs
+and writes both programs to `.local/native/bin/`. The build first runs
 `scripts/generate-native-model.py`, which applies the checks of `load_model` to
 `src/batch_auto_straighten/models/image-analysis-v1.json` and writes its
 coefficients and `geometry_config` to `.local/native/build/generated/model.hpp`.
@@ -232,10 +234,19 @@ The C++ code takes every configuration constant from that header.
 `native-parity.py` writes a synthetic JPEG corpus to `.local/native-parity/` and
 runs the reference with the same minimal OpenCV build. It then compares each
 stage the probe prints, from decoding through the estimates, features and
-prediction to the helper payload, and reports the largest difference in each.
-Stages match exactly unless `STAGES` sets a tolerance, and the run fails if the
-corpus misses a branch in `BRANCHES`. Both stage dumps are kept beside the
-corpus.
+prediction to the helper payload, then runs the helper itself on each image. It
+reports the largest difference in each stage. Stages match exactly unless
+`STAGES` sets a tolerance, and the run fails if the corpus misses a branch in
+`BRANCHES`. Both stage dumps are kept beside the corpus.
+
+The helper takes exactly `--id ID --image PATH --output PATH`; the model is
+compiled in. It writes the payload to a new file beside `PATH` and renames it
+over `PATH`, so a link there is replaced, not followed. Every analysis failure,
+an unreadable image included, is a `kind: "error"` payload with exit status 0.
+Only argument errors, an output that resolves to the image, and an unwritable
+output exit non-zero, and SIGALRM ends a run after 15 seconds.
+`tests/test_native_helper.py` checks this contract on the built helper and
+passes its payloads through `HelperProtocol.lua`.
 
 `tests/test_native_rng.py` compiles the port of NumPy's `choice` and compares it
 with `tests/data/numpy-choice.json`. Run that file directly to regenerate the

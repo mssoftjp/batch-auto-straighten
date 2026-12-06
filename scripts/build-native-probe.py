@@ -1,7 +1,8 @@
-"""Build the development-only native parity probe against the minimal static OpenCV.
+"""Build the native image-analysis helper and its parity probe against the minimal static OpenCV.
 
-CMake derives the link line from the OpenCV install's package files. The probe
-must load on MACOS_MINIMUM and must not record local paths.
+CMake derives the link line from the OpenCV install's package files. Both
+binaries must load on MACOS_MINIMUM and must not record local paths. The probe
+is for development only; the helper is what Lightroom runs.
 """
 import importlib.util
 from pathlib import Path
@@ -14,6 +15,7 @@ from native_compat import MACOS_MINIMUM, check_bundle  # noqa: E402
 OPENCV = ROOT / '.local/opencv-minimal/install/lib/cmake/opencv5'
 BUILD = ROOT / '.local/native/build'
 BIN = ROOT / '.local/native/bin'
+HELPER = BIN / 'image-analysis-helper'
 PROBE = BIN / 'image-analysis-probe'
 
 
@@ -47,11 +49,12 @@ def main():
                     *[f'-D{k}={v}' for k, v in cmake_options().items()]], check=True)
     subprocess.run([str(cmake), '--build', str(BUILD)], check=True)
     check_bundle(BIN)
-    binary = PROBE.read_bytes()
-    for path in (b'/Users/', str(ROOT).encode()):
-        if path in binary:
-            raise SystemExit(f'{PROBE} records a local path: {path.decode()}')
-    print(PROBE)
+    for executable in (HELPER, PROBE):
+        binary = executable.read_bytes()
+        for path in (b'/Users/', str(ROOT).encode()):
+            if path in binary:
+                raise SystemExit(f'{executable} records a local path: {path.decode()}')
+        print(executable)
 
 
 if __name__ == '__main__':

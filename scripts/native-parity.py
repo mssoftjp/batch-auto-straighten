@@ -20,6 +20,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 MINIMAL_CV = ROOT / '.local/opencv-minimal/install/python'
 PROBE = ROOT / '.local/native/bin/image-analysis-probe'
+HELPER = ROOT / '.local/native/bin/image-analysis-helper'
 OUTPUT = ROOT / '.local/native-parity'
 MODEL_PATH = ROOT / 'src/batch_auto_straighten/models/image-analysis-v1.json'
 
@@ -47,6 +48,8 @@ STAGES = {
     'features': 1e-10,
     'prediction': 1e-10,
     'payload': 1e-10,
+    # The shipping helper's output file, against the same reference payload.
+    'helper': 1e-10,
 }
 
 # Reference call sites of default_rng(0).choice(pairs, size, replace=False).
@@ -286,11 +289,22 @@ def make_bundle(directory):
     return directory
 
 
+def run_helper(helper, path, directory):
+    """The payload the helper writes for path, as Lightroom would run it."""
+    output = directory / f'{path.name}.json'
+    result = subprocess.run([str(helper), '--id', path.name, '--image', str(path),
+                             '--output', str(output)], capture_output=True, text=True, timeout=60)
+    if result.returncode:
+        return {'error': f'exit status {result.returncode}: {result.stderr.strip()}'}
+    return json.loads(output.read_text())
+
+
 def comparable(record):
     """Drop timings, which differ by nature, and add Lightroom's deadband side."""
     record = dict(record)
-    if isinstance(record.get('payload'), dict):
-        record['payload'] = {key: value for key, value in record['payload'].items()
+    for stage in ('payload', 'helper'):
+        if isinstance(record.get(stage), dict):
+            record[stage] = {key: value for key, value in record[stage].items()
                              if key not in ('timing', 'elapsed_seconds')}
     prediction = record.get('prediction')
     if isinstance(prediction, dict) and isinstance(prediction.get('angle'), dict):
@@ -425,17 +439,23 @@ def compare(name, expected, actual, worst, flips):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--probe', type=Path, default=PROBE)
+    parser.add_argument('--helper', type=Path, default=HELPER)
     parser.add_argument('--output', type=Path, default=OUTPUT,
                         help='Directory for the corpus and both stage dumps')
     args = parser.parse_args()
     if not Path(cv2.__file__).resolve().is_relative_to(MINIMAL_CV.resolve()):
         raise SystemExit('Run scripts/build-minimal-opencv.py first')
-    if not args.probe.is_file():
+    if not (args.probe.is_file() and args.helper.is_file()):
         raise SystemExit('Run scripts/build-native-probe.py first')
     paths = generate_corpus(args.output / 'corpus')
     bundle = make_bundle(args.output / 'bundle')
     expected = [reference(path, bundle) for path in paths]
     actual = run_probe(args.probe, paths)
+    (args.output / 'helper').mkdir(exist_ok=True)
+    for path, record in zip(paths, expected):
+        record['helper'] = record['payload']
+        if path.name in actual:
+            actual[path.name]['helper'] = run_helper(args.helper, path, args.output / 'helper')
     for name, records in (('reference', expected), ('probe', list(actual.values()))):
         with open(args.output / f'{name}.jsonl', 'w') as stream:
             stream.writelines(json.dumps(record) + '\n' for record in records)
