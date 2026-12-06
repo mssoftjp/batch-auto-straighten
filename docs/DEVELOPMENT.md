@@ -223,14 +223,20 @@ reference:
 ```
 
 `build-native-probe.py` links the static OpenCV through its CMake package files
-and writes `.local/native/bin/image-analysis-probe`. `native-parity.py` writes a
-synthetic JPEG corpus to `.local/native-parity/` and runs the reference with the
-same minimal OpenCV build. It then compares each stage the probe prints, from
+and writes `.local/native/bin/image-analysis-probe`. The build first runs
+`scripts/generate-native-model.py`, which applies the checks of `load_model` to
+`src/batch_auto_straighten/models/image-analysis-v1.json` and writes its
+coefficients and `geometry_config` to `.local/native/build/generated/model.hpp`.
+The C++ code takes every configuration constant from that header.
+
+`native-parity.py` writes a synthetic JPEG corpus to `.local/native-parity/` and
+runs the reference with the same minimal OpenCV build. It then compares each stage the probe prints, from
 decoding to the two pair samples. Stages match exactly unless `STAGES` sets a
 tolerance, and the run fails if the corpus misses a branch in `BRANCHES`. Both
 stage dumps are kept beside the corpus.
 
 `tests/test_native_rng.py` compiles the port of NumPy's `choice` and compares it
 with `tests/data/numpy-choice.json`. Run that file directly to regenerate the
-fixture after a NumPy upgrade. `tests/test_native_parity.py` runs the harness and
-is skipped when the minimal OpenCV build is absent.
+fixture after a NumPy upgrade. `tests/test_native_model.py` checks that the
+generator rejects every model `load_model` rejects. `tests/test_native_parity.py`
+runs the harness and is skipped when the minimal OpenCV build is absent.

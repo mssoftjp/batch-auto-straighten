@@ -34,6 +34,8 @@ def cmake_options():
         'CMAKE_CXX_FLAGS': f'{prefix_map_flag()} -ffp-contract=off',
         'CMAKE_RUNTIME_OUTPUT_DIRECTORY': BIN,
         'OpenCV_DIR': OPENCV,
+        # Runs scripts/generate-native-model.py, which needs only the standard library.
+        'Python3_EXECUTABLE': sys.executable,
     }
 
 

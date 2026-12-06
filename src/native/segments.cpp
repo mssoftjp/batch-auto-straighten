@@ -10,15 +10,11 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include "model.hpp"
+#include "numpy.hpp"
 #include "rng.hpp"
 
 namespace {
-
-constexpr int kLongSide = 1600;
-constexpr double kMinLengthFraction = 0.025;
-constexpr uint64_t kSeed = 0;
-
-double radians(double degrees) { return degrees * (M_PI / 180.0); }
 
 double norm(double x, double y) { return std::sqrt(x * x + y * y); }
 
@@ -44,7 +40,7 @@ PairSample::Pairs sample_pairs(size_t n, Separated separated, int64_t size) {
             }
     pairs.filtered = static_cast<int64_t>(pairs.ii.size());
     if (pairs.filtered > size) {
-        std::vector<int64_t> chosen = numpy_choice(kSeed, pairs.filtered, size);
+        std::vector<int64_t> chosen = numpy_choice(config::seed, pairs.filtered, size);
         std::vector<int64_t> ii, jj;
         for (int64_t k : chosen) {
             ii.push_back(pairs.ii[k]);
@@ -79,7 +75,7 @@ Detection detect_segments(const cv::Mat& image) {
     if (image.empty() || image.type() != CV_8UC1)
         throw std::invalid_argument("Expected a nonempty grayscale image");
     const int height = image.rows, width = image.cols;
-    const double scale = std::min(1.0, static_cast<double>(kLongSide) / std::max(height, width));
+    const double scale = std::min(1.0, static_cast<double>(config::long_side) / std::max(height, width));
     Detection detection{image, {}};
     if (scale < 1) {
         // Python's round() is half-to-even, like nearbyint in the default rounding mode.
@@ -93,7 +89,7 @@ Detection detect_segments(const cv::Mat& image) {
     cv::createLineSegmentDetector(cv::LSD_REFINE_STD)
         ->detect(detection.image, lines, line_width, precision, nfa);
     const double min_length =
-        std::max(detection.image.rows, detection.image.cols) * kMinLengthFraction;
+        std::max(detection.image.rows, detection.image.cols) * config::min_length_fraction;
     for (const cv::Vec4f& line : lines) {
         const Segment segment{line[0], line[1], line[2], line[3]};
         if (norm(segment.x2 - segment.x1, segment.y2 - segment.y1) >= min_length)
@@ -104,8 +100,8 @@ Detection detect_segments(const cv::Mat& image) {
 
 PairSample vertical_pairs(const std::vector<Segment>& segments, int height, int width) {
     const double side = std::max(height, width);
-    const double min_length = side * kMinLengthFraction;
-    const double max_slope = std::tan(radians(20.0));
+    const double min_length = side * config::min_length_fraction;
+    const double max_slope = std::tan(radians(config::near_vertical_deg));
     std::vector<Segment> kept;
     std::vector<double> length;
     for (const Segment& s : segments) {
@@ -115,9 +111,9 @@ PairSample vertical_pairs(const std::vector<Segment>& segments, int height, int 
             length.push_back(l);
         }
     }
-    PairSample sample = capped(kept, length, 2048);
+    PairSample sample = capped(kept, length, config::max_segments);
     const size_t n = sample.segments.size();
-    if (n < 6) return sample;
+    if (n < static_cast<size_t>(config::min_inliers)) return sample;
     std::vector<double> c(n);
     for (size_t i = 0; i < n; ++i) {
         const Segment& s = sample.segments[i];
@@ -127,7 +123,8 @@ PairSample vertical_pairs(const std::vector<Segment>& segments, int height, int 
         c[i] = -mid_x + t * mid_y;
     }
     sample.pairs = sample_pairs(
-        n, [&](size_t i, size_t j) { return std::abs(c[i] - c[j]) > 0.1; }, 2048);
+        n, [&](size_t i, size_t j) { return std::abs(c[i] - c[j]) > config::pair_min_separation; },
+        config::max_pairs);
     return sample;
 }
 

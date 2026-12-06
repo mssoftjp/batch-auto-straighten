@@ -6,8 +6,24 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # The imported targets carry OpenCV's static libraries and their dependencies.
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+
+# The model JSON is the only source of the coefficients and the geometry configuration.
+set(REFERENCE ${CMAKE_CURRENT_SOURCE_DIR}/../batch_auto_straighten)
+set(GENERATOR ${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/generate-native-model.py)
+set(GENERATED ${CMAKE_CURRENT_BINARY_DIR}/generated)
+add_custom_command(
+    OUTPUT ${GENERATED}/model.hpp
+    COMMAND Python3::Interpreter ${GENERATOR} ${GENERATED}/model.hpp
+    DEPENDS ${GENERATOR} ${REFERENCE}/models/image-analysis-v1.json ${REFERENCE}/image_analysis.py
+            ${REFERENCE}/image_features.py ${REFERENCE}/image_geometry.py
+    VERBATIM)
+
+add_library(image-analysis STATIC segments.cpp rng.cpp ${GENERATED}/model.hpp)
+target_include_directories(image-analysis PUBLIC ${GENERATED})
+target_include_directories(image-analysis SYSTEM PUBLIC ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(image-analysis PUBLIC ${OpenCV_LIBS})
 
 # Development-only parity probe; it does not ship.
-add_executable(image-analysis-probe probe.cpp segments.cpp rng.cpp)
-target_include_directories(image-analysis-probe SYSTEM PRIVATE ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(image-analysis-probe PRIVATE ${OpenCV_LIBS})
+add_executable(image-analysis-probe probe.cpp)
+target_link_libraries(image-analysis-probe PRIVATE image-analysis)
