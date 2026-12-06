@@ -19,10 +19,13 @@ add_custom_command(
             ${REFERENCE}/image_features.py ${REFERENCE}/image_geometry.py
     VERBATIM)
 
-add_library(image-analysis STATIC segments.cpp rng.cpp ${GENERATED}/model.hpp)
+add_library(image-analysis STATIC segments.cpp rng.cpp geometry.cpp linalg.cpp
+            ${GENERATED}/model.hpp)
 target_include_directories(image-analysis PUBLIC ${GENERATED})
 target_include_directories(image-analysis SYSTEM PUBLIC ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(image-analysis PUBLIC ${OpenCV_LIBS})
+# NumPy calls Accelerate's BLAS and LAPACK through the ILP64 interface; so does the port.
+target_compile_definitions(image-analysis PRIVATE ACCELERATE_NEW_LAPACK ACCELERATE_LAPACK_ILP64)
+target_link_libraries(image-analysis PUBLIC ${OpenCV_LIBS} "-framework Accelerate")
 
 # Development-only parity probe; it does not ship.
 add_executable(image-analysis-probe probe.cpp)

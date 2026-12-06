@@ -99,6 +99,12 @@ Detection detect_segments(const cv::Mat& image) {
 }
 
 PairSample vertical_pairs(const std::vector<Segment>& segments, int height, int width) {
+    if (height <= 0 || width <= 0 ||
+        !std::all_of(segments.begin(), segments.end(), [](const Segment& s) {
+            return std::isfinite(s.x1) && std::isfinite(s.y1) && std::isfinite(s.x2) &&
+                   std::isfinite(s.y2);
+        }))
+        throw std::invalid_argument("Invalid image shape or line segments");
     const double side = std::max(height, width);
     const double min_length = side * config::min_length_fraction;
     const double max_slope = std::tan(radians(config::near_vertical_deg));

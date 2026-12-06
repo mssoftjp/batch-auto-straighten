@@ -8,6 +8,7 @@ Stage values are JSON. Arrays and floats travel as typed little-endian bytes,
 so exact stages compare bits, not decimal text.
 """
 import argparse
+import dataclasses
 import hashlib
 import inspect
 import json
@@ -33,6 +34,7 @@ STAGES = {
     'segments': None,
     'geometry_sample': None,
     'features_sample': None,
+    'geometry': 1e-10,
 }
 
 # Reference call sites of default_rng(0).choice(pairs, size, replace=False).
@@ -184,6 +186,13 @@ def features_sample(image):
     return sample_stage(record, SAMPLE_SIZES['features'])
 
 
+def geometry_stage(estimate):
+    record = dataclasses.asdict(estimate)
+    for key in ('angle_deg', 'diagnostic_angle_deg', 'inverse_vp_distance', 'support', 'x_span'):
+        record[key] = None if record[key] is None else encode(float(record[key]))
+    return record
+
+
 def image_stage(image):
     return {'height': image.shape[0], 'width': image.shape[1],
             'sha256': hashlib.sha256(np.ascontiguousarray(image).tobytes()).hexdigest()}
@@ -197,7 +206,8 @@ def reference(path):
     return {'image': path.name, 'decode': image_stage(image), 'resize': image_stage(work),
             'segments': encode(lines),
             'geometry_sample': geometry_sample(lines, work.shape),
-            'features_sample': features_sample(image)}
+            'features_sample': features_sample(image),
+            'geometry': geometry_stage(image_geometry.estimate_segments(lines, work.shape))}
 
 
 def run_probe(probe, paths):
@@ -208,8 +218,9 @@ def run_probe(probe, paths):
     return {Path(record['image']).name: record for record in records}
 
 
-def differences(where, expected, actual, tolerance):
-    """Yield one description per differing value."""
+def differences(where, expected, actual, tolerance, worst=None):
+    """Yield one description per differing value; worst[0] tracks the largest float difference."""
+    worst = [0.0] if worst is None else worst
     if isinstance(expected, dict) and 'hex' in expected:
         if not (isinstance(actual, dict) and 'hex' in actual):
             yield f'{where}: expected an array, got {type(actual).__name__}'
@@ -219,6 +230,9 @@ def differences(where, expected, actual, tolerance):
                    f'{actual["dtype"]}{actual["shape"]}')
             return
         a, b = decode(expected).ravel(), decode(actual).ravel()
+        if a.dtype.kind == 'f' and a.size:
+            gap = np.abs(a - b)
+            worst[0] = max(worst[0], float(np.max(np.where(np.isnan(a) & np.isnan(b), 0, gap))))
         if tolerance is None or a.dtype.kind != 'f':
             differ = a.view(f'u{a.itemsize}') != b.view(f'u{b.itemsize}')
         else:
@@ -232,7 +246,7 @@ def differences(where, expected, actual, tolerance):
             yield f'{where}: keys {sorted(expected)} != {sorted(actual or {})}'
             return
         for key in expected:
-            yield from differences(f'{where}.{key}', expected[key], actual[key], tolerance)
+            yield from differences(f'{where}.{key}', expected[key], actual[key], tolerance, worst)
     elif isinstance(expected, float) and tolerance is not None:
         if not isinstance(actual, (int, float)) or not abs(expected - actual) <= tolerance:
             yield f'{where}: {expected!r} != {actual!r}'
@@ -299,7 +313,7 @@ def main():
           f' NumPy {np.__version__}')
     print(f'{"image":<22} {"decoded":>9} {"work":>9} {"segs":>6}  '
           f'{"vert":>5} {"pairs":>8} {"geometry":<12}  {"horiz":>5} {"pairs":>8} {"features":<12}')
-    failures, reached = [], {}
+    failures, reached, worst = [], {}, {stage: [0.0] for stage in STAGES}
     for record in expected:
         print(summary_row(record))
         for branch in branches(record):
@@ -309,8 +323,12 @@ def main():
             if probe is None or stage not in probe:
                 failures.append(f'{record["image"]}: {stage}: missing from probe output')
                 continue
-            for difference in differences(stage, record[stage], probe[stage], tolerance):
+            for difference in differences(stage, record[stage], probe[stage], tolerance,
+                                          worst[stage]):
                 failures.append(f'{record["image"]}: {difference}')
+    print('\nlargest float difference per stage (tolerance):')
+    for stage, tolerance in STAGES.items():
+        print(f'  {stage:<22} {worst[stage][0]:.3g} ({"exact" if tolerance is None else tolerance})')
     print('\nbranches:')
     for branch in BRANCHES:
         print(f'  {branch:<22} {", ".join(reached.get(branch, [])) or "NOT REACHED"}')

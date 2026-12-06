@@ -7,6 +7,7 @@
 #include <iostream>
 #include <string>
 
+#include "geometry.hpp"
 #include "segments.hpp"
 
 namespace {
@@ -62,6 +63,21 @@ std::string indices_array(const std::vector<int64_t>& values) {
     return array("<i8", {values.size()}, values.data(), values.size() * sizeof(int64_t));
 }
 
+std::string number(double value) { return array("<f8", {}, &value, sizeof value); }
+
+std::string optional_number(const std::optional<double>& value) {
+    return value ? number(*value) : "null";
+}
+
+std::string geometry_stage(const GeometryEstimate& g) {
+    return "{\"status\": " + quoted(g.status) + ", \"angle_deg\": " + optional_number(g.angle_deg) +
+           ", \"diagnostic_angle_deg\": " + optional_number(g.diagnostic_angle_deg) +
+           ", \"inverse_vp_distance\": " + optional_number(g.inverse_vp_distance) +
+           ", \"support\": " + number(g.support) + ", \"inliers\": " + std::to_string(g.inliers) +
+           ", \"vertical_segments\": " + std::to_string(g.vertical_segments) +
+           ", \"x_span\": " + number(g.x_span) + ", \"reason\": " + quoted(g.reason) + "}";
+}
+
 std::string image_stage(const cv::Mat& image) {
     CV_Assert(image.type() == CV_8UC1 && image.isContinuous());
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
@@ -93,14 +109,15 @@ int main(int argc, char** argv) {
             const cv::Mat image = read_grayscale(argv[i]);
             const Detection detection = detect_segments(image);
             const int height = detection.image.rows, width = detection.image.cols;
+            const PairSample vertical = vertical_pairs(detection.segments, height, width);
             std::cout << "{\"image\": " << quoted(argv[i])
                       << ", \"decode\": " << image_stage(image)
                       << ", \"resize\": " << image_stage(detection.image)
                       << ", \"segments\": " << segments_array(detection.segments)
-                      << ", \"geometry_sample\": "
-                      << sample_stage(vertical_pairs(detection.segments, height, width))
+                      << ", \"geometry_sample\": " << sample_stage(vertical)
                       << ", \"features_sample\": "
                       << sample_stage(horizontal_pairs(detection.segments, height, width))
+                      << ", \"geometry\": " << geometry_stage(estimate_geometry(vertical, height, width))
                       << "}\n";
         }
     } catch (const std::exception& error) {
