@@ -62,8 +62,12 @@ local function check(catalog, checkpoint)
     Tasks.sleep(.25)
     -- Lightroom can ignore selection outside the active source/filter. Never
     -- open Develop on another photo and imply that it is the pending one.
+    -- The record stays pending, so the next start offers the same choices.
     if catalog:getTargetPhoto()~=photo then
-      error('recovery photo selection failed')
+      if originalModule then AppView.switchToModule(originalModule) end
+      Dialogs.message(LOC("$$$/BatchAutoStraighten/RecoveryTitle=Review Previous Adjustment"),
+        LOC("$$$/BatchAutoStraighten/RecoveryNotVisible=Lightroom could not select this photo. Open All Photographs or turn off any filter, then run Batch Auto Straighten again and click Show Photo."))
+      return false
     end
     AppView.switchToModule('develop')
     return false

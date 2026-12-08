@@ -106,4 +106,23 @@ for _,deferred in ipairs({false,true}) do
     equal(p.angleLimitsLinked,false);equal(p.maxLeftAngle,2);equal(p.maxRightAngle,4)
   end,"cancel")
 end
+-- Before starting, the dialog says whether the chosen options can stop the
+-- batch partway for a prompt, and says nothing when they cannot.
+for _,deferred in ipairs({false,true}) do
+  run({},deferred,function(p,_,flush,_,controls)
+    local note
+    for _,control in ipairs(controls) do
+      if control.kind=="static_text" and type(control.title)=="table" and control.title.key=="pauseNote" then note=control end
+    end
+    assert(note,"the note is visible in the dialog, not only in a tooltip")
+    equal(p.tiltSource,"imageAnalysis")
+    equal(p.pauseNote,"A prompt appears during processing when a correction exceeds a limit.")
+    p.tiltSource="inCameraData";flush()
+    equal(p.pauseNote,"A prompt appears during processing when a photo's recorded camera level cannot be used or a correction exceeds a limit.")
+    p.overLimitAction="skip";flush()
+    equal(p.pauseNote,"A prompt appears during processing when a photo's recorded camera level cannot be used.")
+    p.tiltSource="imageAnalysis";flush()
+    equal(p.pauseNote,"")
+  end,"cancel")
+end
 print("start_dialog passed=" .. passed)

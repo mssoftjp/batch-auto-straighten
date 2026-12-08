@@ -19,6 +19,7 @@ return function(filename, photo, previewPath, target, limit, options)
       image = f:picture {
         value = previewPath,
         frame_width = 1,
+        place_horizontal = 0.5,
       }
     else
       image = f:catalog_photo {

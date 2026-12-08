@@ -313,6 +313,10 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
       -- when a timed-out wait makes ownership checks blame the user.
       local pluginSelected = nil
       local directPhoto, directSettings
+      -- When the photo last opened in Develop and when any save was last
+      -- confirmed, for the run report's Develop write checks.
+      local developEntry, lastSaveAt
+      local lastRefusedJob -- index of the last photo whose save could not start
 
       local maybeChanged = false
       local saveInProgress = false
@@ -441,6 +445,13 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
       local function stopWith(fromIndex, reason, title, loseOwned)
         if loseOwned then
           owned = false
+        end
+        -- Results name the photo the batch stopped at, but only when its own
+        -- Needs review row caused the stop.
+        local last, stoppedJob = rows[#rows], jobs[fromIndex - 1]
+        if reason == "unprocessed" and last and last.status == "fail" and stoppedJob
+          and last.id == photoId(stoppedJob.photo) then
+          last.stoppedBatch = true
         end
         markRemainingJobs(fromIndex, reason)
         stopTitle = title or (reason == "canceled" and LOC("$$$/BatchAutoStraighten/Text058=Processing stopped.") or STOP_ERROR)
@@ -672,13 +683,24 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
             stopWith(i,"not_ready",STOP_MODULE,false);return nil
           end
         end
-        if not forceDevelop and options.photoDisplayMode=="minimizeSwitching" and CropControl.currentModule()=="library" then
+        -- Save in Library whenever the photo allows it: Lightroom can ignore
+        -- a crop reset or angle sent through Develop. Show each photo then
+        -- displays the saved result in Develop.
+        local function useDirect()
           local settings=CropControl.snapshotDevelop(photo)
-          local context=DirectCrop.context(photo,settings,requiresCropReset(settings.CropAngle))
+          local context,rejected=DirectCrop.context(photo,settings,requiresCropReset(settings.CropAngle))
           if context then
             directPhoto,directSettings=photo,settings
-            return true,true
+            return true
           end
+          diagnostics.directRejects=diagnostics.directRejects or {}
+          diagnostics.directRejects[rejected]=(diagnostics.directRejects[rejected] or 0)+1
+          diagnostics.directRejectPhotos=diagnostics.directRejectPhotos or {}
+          diagnostics.directRejectPhotos[#diagnostics.directRejectPhotos+1]={photo=photoName(photo),reason=rejected}
+          return false
+        end
+        if not forceDevelop and options.photoDisplayMode=="minimizeSwitching" and CropControl.currentModule()=="library" then
+          if useDirect() then return true,true end
         end
         local priorActive, priorSelected = expectedActive, expectedSelected
         local isoOk, isoResult = LrTasks.pcall(function()
@@ -694,6 +716,10 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
           isolatedPhoto = photo
         end
         expectedModule = "library"
+        if isoOk and isoResult and not forceDevelop and options.photoDisplayMode=="openEachPhoto"
+          and CropControl.libraryOwned(catalog, photo) then
+          useDirect()
+        end
         return isoOk, isoResult
       end
 
@@ -766,10 +792,15 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
 
         if directPhoto==photo then return "ready" end
         stage(LOC("$$$/BatchAutoStraighten/PreparingDevelop=Opening Crop & Straighten in Develop"),photo)
+        local sliderLagged, toolSelected
         local enterOk, enterResult = LrTasks.pcall(function()
-          return CropControl.enterDevelopCrop(catalog, photo)
+          local ready
+          ready, sliderLagged, toolSelected = CropControl.enterDevelopCrop(catalog, photo)
+          return ready
         end)
         expectedModule = "develop"
+        if sliderLagged then diagnostics.sliderWaits=(diagnostics.sliderWaits or 0)+1 end
+        developEntry = {photo=photo, at=LrDate.currentTime(), toolSelected=toolSelected}
         if not enterOk then
           addRow(photo, "fail", "exception", { detail = tostring(enterResult) })
           if not CropControl.stillIsolated(catalog, photo) then
@@ -837,7 +868,9 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
         end
         local before = CropControl.snapshotDevelop(photo)
         local previewPath = LrPathUtils.child(workDir, photoId(photo) .. "-crop-preview.png")
-        local previewOk = fields.previewPath and HelperLaunch.preview(fields.previewPath,previewPath,target-(fields.before or 0))
+        local turn = target-(fields.before or 0)
+        if CropControl.mirrored(before) then turn = -turn end
+        local previewOk = fields.previewPath and HelperLaunch.preview(fields.previewPath,previewPath,turn)
         if progress:isCanceled() then
           stopWith(i,"canceled",LOC("$$$/BatchAutoStraighten/Text058=Processing stopped."),false)
           return "stop"
@@ -910,8 +943,10 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
         end
         if not stillOwned("before_fallback") then return "stop" end
         if remainingFallbackAction then return remainingFallbackAction end
+        local job = jobs[i]
         local action, dialogError = FallbackDialog(photoName(photo), photo, reason,
-          {isCanceled=function() return progress:isCanceled() end})
+          {isCanceled=function() return progress:isCanceled() end,
+            hasMatchingPhotos=job.role == "reference" and #job.group.followers > 0})
         if not stillOwned("after_fallback") then return "stop" end
         if dialogError then
           diagnostics.fallbackError=dialogError:sub(1,1024)
@@ -963,10 +998,12 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
           fields.detail=tostring(prepareError);addRow(photo,"fail","checkpoint_failed",fields)
           stopWith(i+1,"unprocessed",LOC("$$$/BatchAutoStraighten/CheckpointFailed=Stopped because the processing record could not be saved."),false);return "stop"
         end
-        stage(LOC("$$$/BatchAutoStraighten/SavingDirect=Saving angle without changing the displayed photo"),photo)
-        local wrote=false
+        stage(options.photoDisplayMode=="openEachPhoto"
+          and LOC("$$$/BatchAutoStraighten/SavingLibrary=Saving angle in Library")
+          or LOC("$$$/BatchAutoStraighten/SavingDirect=Saving angle without changing the displayed photo"),photo)
+        local wrote,status=false,nil
         local ok,err=LrTasks.pcall(function()
-          local status=catalog:withWriteAccessDo(LOC("$$$/BatchAutoStraighten/Text001=Batch Auto Straighten"),function()
+          status=catalog:withWriteAccessDo(LOC("$$$/BatchAutoStraighten/Text001=Batch Auto Straighten"),function()
             if progress:isCanceled() then error("canceled") end
             if not applyOwned(photo) then error("ownership_lost") end
             if fields.referenceCheck and fields.referenceCheck() then error("reference_settings_changed") end
@@ -983,12 +1020,20 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
         end)
         if not ok then
           saveInProgress=false
+          local cleared=false
           if not wrote then
-            LrTasks.pcall(function()checkpoint:clear()end)
+            cleared=LrTasks.pcall(function()checkpoint:clear()end)
             if progress:isCanceled() then stopWith(i,"canceled",nil,false);return "stop" end
           end
           maybeChanged=maybeChanged or wrote
           fields.applyErr=tostring(err);addRow(photo,"fail","apply_failed",fields)
+          -- With a timeout and no 'asynchronous' key, the SDK documents
+          -- "aborted" as: 'func' will have been ignored. The photo is untouched.
+          if status=="aborted" and not wrote and cleared then
+            local inARow=lastRefusedJob==i-1
+            lastRefusedJob=i
+            if not inARow then return "continue" end
+          end
           stopWith(i+1,"unprocessed",STOP_ERROR,false);return "stop"
         end
         stage(LOC("$$$/BatchAutoStraighten/CheckingSave=Checking saved crop and angle"),photo)
@@ -999,11 +1044,14 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
           updateProgress(#rows)
           if not applyOwned(photo) then why="ownership_lost";break end
           observed=CropControl.snapshotDevelop(photo)
-          if not HorizonMath.nonCropSettingsEqual(before,observed) then why="settings_changed_during_save";break end
+          if not HorizonMath.nonCropSettingsEqual(before,observed) then
+            recordSettingsCheck(before,observed,photo,"direct_save")
+            why="settings_changed_during_save";break
+          end
           if DirectCrop.matches(observed,frame) then
             if previous and HorizonMath.tablesEqual(previous,observed) then
               if LrDate.currentTime()-stableSince>=Timing.stable then
-                saveInProgress=false
+                saveInProgress=false;lastSaveAt=LrDate.currentTime()
                 fields.after=-observed.CropAngle;fields.application="direct"
                 addRow(photo,"applied","applied",fields)
                 local saved=LrTasks.pcall(function()checkpoint:complete(observed)end)
@@ -1022,6 +1070,55 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
         fields.after=observed and observed.CropAngle and -observed.CropAngle or nil
         addRow(photo,"fail","apply_unconfirmed",fields)
         stopWith(i+1,"unprocessed",STOP_ERROR,false);return "stop"
+      end
+
+      -- Show each photo: open a photo whose result was confirmed in Library in
+      -- Develop. Nothing is written here, and a photo that cannot be shown
+      -- keeps its result.
+      local function showResult(photo, i)
+        if options.photoDisplayMode~="openEachPhoto" or directPhoto~=photo then return "continue" end
+        local row=rows[#rows]
+        if not row or row.id~=photoId(photo) or (row.status~="applied" and row.status~="noop") then return "continue" end
+        if progress:isCanceled() or not CropControl.libraryOwned(catalog,photo) then return "continue" end
+        local saved=CropControl.snapshotDevelop(photo)
+        stage(LOC("$$$/BatchAutoStraighten/ShowingResult=Showing the result in Develop"),photo)
+        local enterOk,entered=LrTasks.pcall(function() return CropControl.enterDevelop(catalog,photo) end)
+        local module=CropControl.currentModule()
+        if module=="develop" or module=="library" then expectedModule=module end
+        if not CropControl.stillIsolated(catalog,photo) then
+          stopWith(i+1,"selection_changed",STOP_SELECTION,true);return "stop"
+        end
+        if module~="develop" and module~="library" then
+          stopWith(i+1,"module_changed",STOP_MODULE,false);return "stop"
+        end
+        local checks=diagnostics.displayChecks or {shown=0,notShown=0,sliderDiffers=0}
+        diagnostics.displayChecks=checks
+        if not (enterOk and entered) or module~="develop" then checks.notShown=checks.notShown+1;return "continue" end
+        -- Lightroom can fill in settings when Develop opens a photo. Never
+        -- process the next photo on top of a change made after the save.
+        local deadline=LrDate.currentTime()+Timing.stable
+        repeat
+          if not settingsUnchanged(saved,photo,"after_display") then
+            local now=CropControl.snapshotDevelop(photo)
+            local savedCropKept=HorizonMath.tablesEqual(SaveCheckpoint.crop(saved),SaveCheckpoint.crop(now))
+            if savedCropKept then
+              stopWith(i+1,"settings_changed",STOP_SETTINGS,false);return "stop"
+            end
+            row.status="fail";row.reason="settings_changed"
+            row.after=HorizonMath.isFiniteNumber(now.CropAngle) and -now.CropAngle or nil
+            maybeChanged=true
+            markQueue:discardPending()
+            stopWith(i+1,"unprocessed",STOP_SETTINGS,false);return "stop"
+          end
+          LrTasks.sleep(0.05)
+        until LrDate.currentTime()>=deadline
+        checks.shown=checks.shown+1
+        -- Recorded only: an equal angle on the previous photo also matches.
+        local ui=CropControl.readStraighten()
+        if not (HorizonMath.isFiniteNumber(ui) and math.abs(ui+(saved.CropAngle or 0))<=HorizonMath.VALUE_EPS) then
+          checks.sliderDiffers=checks.sliderDiffers+1
+        end
+        return "continue"
       end
 
       local function commitAngle(photo, i, target, fields, readbackEps)
@@ -1054,12 +1151,21 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
           stopWith(i,"canceled",LOC("$$$/BatchAutoStraighten/Text058=Processing stopped."),false)
           return "stop"
         end
-        local appliedFromSettings
+        local appliedFromSettings, uiBeforeAngle, resetTiming, angleTiming
         local wrote=false
+        -- Recorded only: Lightroom has ignored a first Develop write about a
+        -- second after the previous save, and once for good.
+        local function writeTiming()
+          local now=LrDate.currentTime()
+          local entry=developEntry and developEntry.photo==photo and developEntry or {}
+          return {sinceDevelop=entry.at and now-entry.at, sinceSave=lastSaveAt and now-lastSaveAt,
+            toolSelected=entry.toolSelected}
+        end
         local function retryAllowed(expected)
           if progress:isCanceled() or not CropControl.developCropOwned(catalog,photo) then return false end
           if fields.referenceCheck and fields.referenceCheck() then return false end
-          if not HorizonMath.tablesEqual(expected,CropControl.snapshotDevelop(photo)) then return false end
+          if not HorizonMath.tablesEqual(HorizonMath.withCropDefaults(expected),
+            HorizonMath.withCropDefaults(CropControl.snapshotDevelop(photo))) then return false end
           return not progress:isCanceled() and CropControl.developCropOwned(catalog,photo)
         end
         local function writeAngle()
@@ -1088,25 +1194,29 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
           if not CropControl.developCropOwned(catalog,photo) then error("apply_ownership_lost") end
           if progress:isCanceled() then stopWith(i,"canceled",nil,false);return end
           if requiresCropReset(fields.before) then
+            local uiBeforeReset=CropControl.readStraighten()
+            resetTiming=writeTiming()
             wrote=true;saveInProgress=true;saveFields=fields;fields.target=target
             LrDevelopController.resetCrop()
             if not CropControl.developCropOwned(catalog,photo) then error("reset_crop_ownership_lost") end
             LrDevelopController.stopTracking()
             local resetOk, resetWhy, resetObserved = CropControl.waitReadback(catalog,photo,0,HorizonMath.VALUE_EPS,
               expectedSettings, function() updateProgress(#rows);return false end,
-              function()
-                -- As with setValue, a newly opened crop control can drop its
-                -- first reset. Retry once only if the entire photo is still
-                -- unchanged; never reset over a crop edit made while waiting.
+              function(inTime)
+                -- As with setValue, a newly opened crop control can drop a
+                -- reset. Retry only if the entire photo is still unchanged;
+                -- never reset over a crop edit made while waiting.
                 if not retryAllowed(expectedSettings) then return false end
+                if not inTime() then return "late" end
                 LrDevelopController.resetCrop()
                 if not CropControl.developCropOwned(catalog,photo) then return false end
                 LrDevelopController.stopTracking()
                 return true
-              end, function()return not progress:isCanceled()end)
+              end, function()return not progress:isCanceled()end, uiBeforeReset)
             diagnostics.resetChecks=diagnostics.resetChecks or {}
             diagnostics.resetChecks[#diagnostics.resetChecks+1]={photo=photoName(photo),ok=resetOk,
-              ui=resetObserved.ui,saved=resetObserved.saved,writeAttempts=resetObserved.writeAttempts or 1}
+              ui=resetObserved.ui,saved=resetObserved.saved,writeAttempts=resetObserved.writeAttempts or 1,timing=resetTiming,
+              uiBefore=resetObserved.uiBefore,baseline=resetObserved.baseline,retryEnd=resetObserved.retryEnd,echo=resetObserved.echo}
             if not resetOk then
               if resetWhy == "settings_changed_during_save" then
                 recordSettingsCheck(expectedSettings, resetObserved.settings, photo, "during_reset")
@@ -1116,6 +1226,7 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
             end
             if not resetMatches(expectedSettings,resetObserved.settings) then error("reset_crop_settings_changed") end
             expectedSettings = resetObserved.settings
+            lastSaveAt = LrDate.currentTime()
           end
           -- Both reads may yield. Recheck the source, then the complete current
           -- settings, and finally ownership immediately before the angle write.
@@ -1126,6 +1237,8 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
           if not wrote and progress:isCanceled() then stopWith(i,"canceled",nil,false);return end
           if not CropControl.developCropOwned(catalog,photo) then error("apply_ownership_lost") end
           appliedFromSettings = expectedSettings
+          uiBeforeAngle = CropControl.readStraighten()
+          angleTiming = writeTiming()
           if not writeAngle() then error("apply_ownership_lost") end
         end)
         if not wrote and progress:isCanceled() then
@@ -1144,8 +1257,16 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
         end
         local readOk, readWhy, observed = CropControl.waitReadback(catalog, photo, target, readbackEps,
           appliedFromSettings, function() updateProgress(#rows);return false end,
-          function()if not retryAllowed(appliedFromSettings) then return false end;return writeAngle()end,
-          function()return not progress:isCanceled()end)
+          function(inTime)
+            if not retryAllowed(appliedFromSettings) then return false end
+            if not inTime() then return "late" end
+            return writeAngle()
+          end,
+          function()return not progress:isCanceled()end, uiBeforeAngle)
+        diagnostics.angleChecks=diagnostics.angleChecks or {}
+        diagnostics.angleChecks[#diagnostics.angleChecks+1]={photo=photoName(photo),ok=readOk,
+          ui=observed.ui,saved=observed.saved,writeAttempts=observed.writeAttempts or 1,timing=angleTiming,
+          uiBefore=observed.uiBefore,baseline=observed.baseline,retryEnd=observed.retryEnd,echo=observed.echo}
         saveInProgress=false
         if readOk then
           local confirmed = readWhy
@@ -1168,6 +1289,7 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
             return "stop"
           end
           fields.after = confirmed
+          lastSaveAt = LrDate.currentTime()
           addRow(photo, "applied", "applied", fields)
           local saved=LrTasks.pcall(function()checkpoint:complete(observed.settings)end)
           if not saved then
@@ -1475,6 +1597,12 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
         if payload.timing then diagnostics.timings[#diagnostics.timings+1]={stage="image_analysis_runtime",photo=photoName(photo),timing=payload.timing} end
         local resultSource = payload.source == "camera_roll" and "camera_roll"
           or "image_analysis"
+        -- Image analysis measures the tilt on screen; the recorded camera
+        -- level is already in the file's own orientation.
+        if resultSource == "image_analysis" and HorizonMath.isFiniteNumber(payload.residual_degrees)
+          and CropControl.mirrored(settingsBefore) then
+          payload.residual_degrees = -payload.residual_degrees
+        end
         if payload.kind == "none" then
           local unchanged = HorizonMath.isFiniteNumber(settingsBefore.CropAngle) and -settingsBefore.CropAngle or nil
           addRow(photo, "skip", "no_horizon", {before=unchanged,after=unchanged,source=resultSource})
@@ -1550,7 +1678,7 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
         if enterState ~= "ready" then
           return "continue", share
         end
-        local current = directPhoto==photo and -(CropControl.snapshotDevelop(photo).CropAngle or 0) or CropControl.readStraighten()
+        local current = CropControl.startAngle(photo)
         if not HorizonMath.isFiniteNumber(current) then
           addRow(photo, "fail", "not_ready")
           return "continue", share
@@ -1628,7 +1756,7 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
         if enterState ~= "ready" then
           return "continue"
         end
-        local current = directPhoto==photo and -(CropControl.snapshotDevelop(photo).CropAngle or 0) or CropControl.readStraighten()
+        local current = CropControl.startAngle(photo)
         if not HorizonMath.isFiniteNumber(current) then
           addRow(photo, "fail", "not_ready")
           return "continue"
@@ -1743,6 +1871,7 @@ LrFunctionContext.postAsyncTaskWithContext("BatchAutoStraightenRun", function(ta
               return
             end
           end
+          if showResult(photo, i) == "stop" then return end
           if not markBeforeNextPhoto(jobs[i+1] and jobs[i+1].photo) then
             stopWith(i+1,"selection_changed",STOP_SELECTION,true)
             return

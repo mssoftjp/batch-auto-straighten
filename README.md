@@ -48,6 +48,8 @@ If you move the plug-in folder later, add it again in Plug-in Manager.
 
 For your first run, try a handful of photos to check the results. Your settings are saved when you click **Straighten Photos** and reused next time.
 
+Below **Over the limit**, the dialog says whether your settings can bring up a prompt during processing, so you know whether to stay nearby.
+
 ## Choosing Settings
 
 ### Photos with the Same Name
@@ -61,8 +63,8 @@ Photos are matched only when they are selected, in the same folder, and share th
 
 ### Tilt Estimation
 
-- **Prefer camera level (experimental)** (default): Uses the level the camera recorded when the plug-in can read it and it works with the photo's current edits. For other photos, asks before using image analysis.
-- **Image analysis only**: Always estimates tilt from the image.
+- **Image analysis only** (default): Always estimates tilt from the image.
+- **Prefer camera level (experimental)**: Uses the level the camera recorded when the plug-in can read it and it works with the photo's current edits. For other photos, asks before using image analysis.
 
 When a photo's recorded level cannot be used, the batch asks what to do:
 
@@ -97,13 +99,13 @@ This applies to photos that already have a straighten angle other than 0°. A ph
 
 ### Photo Display and Marks
 
-**Minimize view changes** (default) keeps view switching to a minimum. **Show each photo** opens each photo in Develop as it is processed.
+**Minimize view changes** (default) keeps view switching to a minimum. **Show each photo** shows each processed photo in Develop. Skipped photos are not shown, except some photos that must be saved through Develop, such as mirrored photos: once a tilt is found, these are opened in Develop before their result is known, so they stay shown if they are then skipped.
 
 To make photos easier to find afterward, you can set a flag, color label, or Quick Collection action separately for processed photos and skipped photos. Processed photos include those that needed no change. Videos and photos with missing originals appear as Skipped in the results but are not marked. All mark options default to **No Change**.
 
 ## Results, Stopping, and Recovery
 
-When a batch finishes, a results dialog shows each photo's outcome. The Details column explains any skips or problems, and why a photo's recorded camera level was not used.
+When a batch finishes, a results dialog shows each photo's outcome. Photos to check come first: the photo the batch stopped at, then Needs review, Skipped and Unprocessed photos. The Details column explains any skips or problems, and why a photo's recorded camera level was not used. For a photo that needs review, hold the pointer over Details to see a diagnostic line, and include it if you report a problem.
 
 | Result | Meaning |
 |---|---|
@@ -113,9 +115,9 @@ When a batch finishes, a results dialog shows each photo's outcome. The Details 
 | Needs review | Something went wrong or the save could not be confirmed. Check the photo and its History panel. |
 | Unprocessed | The batch stopped before reaching this photo. |
 
-Stopping a batch does not undo photos that are already done. Processing may also stop if you change the selection, switch modules, or edit a photo while the batch is running. If a bundled tool cannot start on this Mac, the batch stops instead of trying the remaining photos, and the Details column shows the reason.
+Stopping a batch does not undo photos that are already done. If a batch stops, the results name the photo it stopped at and say how many photos were not processed. Processing may also stop if you change the selection, switch modules, or edit a photo while the batch is running. If a bundled tool cannot start on this Mac, the batch stops instead of trying the remaining photos, and the Details column shows the reason.
 
-If a save could not be confirmed, the plug-in checks that photo again on the next run. It continues automatically when the result can be settled safely, and shows a recovery dialog only when it cannot. **Show Photo** opens the photo in Develop, **Keep Current Edits** keeps things as they are, and **Restore Crop and Angle** appears only when a restore is possible. After handling the notice, run the plug-in again to start a new batch.
+If a save could not be confirmed, the plug-in checks that photo again on the next run. It continues automatically when the result can be settled safely, and shows a recovery dialog only when it cannot. **Show Photo** opens the photo in Develop, **Keep Current Edits** keeps things as they are, and **Restore Crop and Angle** appears only when a restore is possible. If the photo is outside the current folder, collection or filter, Lightroom cannot select it; open **All Photographs** or turn off the filter, then run the plug-in again. After handling the notice, run the plug-in again to start a new batch.
 
 ## License
 
@@ -173,6 +175,8 @@ PythonやXcodeのインストールは不要です。WindowsとIntel Macには�
 
 初めてのときは、数枚で試して仕上がりを確かめるのがおすすめです。設定は **角度を補正** をクリックしたときに保存され、次回も使われます。
 
+**上限を超えた場合** の下に、今の設定で処理の途中に確認画面が表示されることがあるかどうかが表示されます。その場を離れてよいかの目安にしてください。
+
 ## 設定を選ぶ
 
 ### 同名写真の処理
@@ -186,8 +190,8 @@ RAW + JPEGで撮影している場合、両方を同じ角度にそろえられ�
 
 ### 傾きの推定
 
-- **撮影時の水準器情報を優先（試験的）**（初期値）: 撮影時の水準器情報を読み取れて、現在の編集内容と併用できる場合はそれを使います。それ以外の写真は、画像解析を使う前に確認します。
-- **画像解析のみ**: 常に画像から傾きを推定します。
+- **画像解析のみ**（初期値）: 常に画像から傾きを推定します。
+- **撮影時の水準器情報を優先（試験的）**: 撮影時の水準器情報を読み取れて、現在の編集内容と併用できる場合はそれを使います。それ以外の写真は、画像解析を使う前に確認します。
 
 撮影時の水準器情報を使えない写真があると、どう処理するかを確認する画面が表示されます。
 
@@ -222,13 +226,13 @@ RAW + JPEGで撮影している場合、両方を同じ角度にそろえられ�
 
 ### 処理中の表示と目印
 
-**画面切り替えを抑える**（初期値）は、画面の切り替えを最小限に抑えます。**1枚ずつ表示** は、写真を1枚ずつ現像モジュールで表示しながら処理します。
+**画面切り替えを抑える**（初期値）は、画面の切り替えを最小限に抑えます。**1枚ずつ表示** は、処理した写真を1枚ずつ現像モジュールで表示します。スキップした写真は表示しません。ただし、左右反転した写真など現像モジュールで保存する写真は、傾きを推定できた時点で、結果が決まる前に現像モジュールで開くため、その後スキップになっても表示されます。
 
 後から写真を探しやすくするため、処理した写真とスキップした写真のそれぞれに対して、フラグ、カラーラベル、クイックコレクションの操作を設定できます。処理した写真には「変更不要」だった写真も含まれます。動画と元ファイルが見つからない写真は、結果では「スキップ」と表示されますが、目印は付きません。初期値はすべて **変更しない** です。
 
 ## 結果の確認・中止・復旧
 
-処理が終わると結果ダイアログが開き、写真ごとの結果が表示されます。スキップや問題の理由と、撮影時の水準器情報を使わなかった理由は「詳細」欄に表示されます。
+処理が終わると結果ダイアログが開き、写真ごとの結果が表示されます。確認が必要な写真ほど上に並びます（処理が止まった写真、「要確認」「スキップ」「未処理」の順）。スキップや問題の理由と、撮影時の水準器情報を使わなかった理由は「詳細」欄に表示されます。「要確認」の写真は「詳細」欄にポインターを合わせると診断情報が表示されます。問題を報告するときは、この診断情報も添えてください。
 
 | 結果 | 意味 |
 |---|---|
@@ -238,9 +242,9 @@ RAW + JPEGで撮影している場合、両方を同じ角度にそろえられ�
 | 要確認 | 処理に失敗したか、保存を確認できませんでした。写真とヒストリーパネルを確認してください。 |
 | 未処理 | この写真の前で処理が止まりました。 |
 
-処理を中止しても、すでに補正が完了した写真は元に戻りません。処理中に写真の選択やモジュールを切り替えたり、写真を編集したりすると、処理が中止されることがあります。付属のツールがこのMacで起動できない場合は、残りの写真を処理せずに止まり、「詳細」欄に理由が表示されます。
+処理を中止しても、すでに補正が完了した写真は元に戻りません。処理が止まった場合は、どの写真で止まったかと、処理されなかった枚数が結果に表示されます。処理中に写真の選択やモジュールを切り替えたり、写真を編集したりすると、処理が中止されることがあります。付属のツールがこのMacで起動できない場合は、残りの写真を処理せずに止まり、「詳細」欄に理由が表示されます。
 
-保存を確認できなかった写真がある場合、次回の実行時にもう一度状態を確認します。問題なく解決できればそのまま処理を続け、解決できない場合にだけ復旧用の画面が表示されます。**写真を表示** は現像モジュールで写真を開き、**現在の編集を保持** は今の状態のまま残します。**切り抜きと角度を復元** は、復元できる場合にのみ表示されます。確認が済んだら、もう一度プラグインを実行して新しい処理を始めてください。
+保存を確認できなかった写真がある場合、次回の実行時にもう一度状態を確認します。問題なく解決できればそのまま処理を続け、解決できない場合にだけ復旧用の画面が表示されます。**写真を表示** は現像モジュールで写真を開き、**現在の編集を保持** は今の状態のまま残します。**切り抜きと角度を復元** は、復元できる場合にのみ表示されます。写真が今表示しているフォルダーやコレクションの外にあるか、フィルターで隠れている場合は選択できません。**すべての写真** を開くかフィルターをオフにしてから、もう一度プラグインを実行してください。確認が済んだら、もう一度プラグインを実行して新しい処理を始めてください。
 
 ## ライセンス
 

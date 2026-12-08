@@ -74,6 +74,14 @@ angle and its settings from a single unchanged catalog snapshot; when Develop is
 open, the Develop control is also checked against that angle. Keep these guards
 when changing how work is scheduled.
 
+Save through `photo:applyDevelopSettings` in Library whenever `DirectCrop`
+accepts the photo, in both display modes. `LrDevelopController` writes give no
+completion signal, and Lightroom can ignore them, sometimes for the rest of the
+readback window; they remain only for photos `DirectCrop` rejects. Show each
+photo then opens the saved photo in Develop without writing to it, and stops
+the batch if opening Develop changes the photo's settings. A changed crop or
+angle also marks that photo Needs review; other filled-in settings keep its result.
+
 RAW photos with unresolved As Shot white balance are prepared before the
 analysis baseline is fixed. A preview request, or a read-only Develop load when
 the preview is cached, lets Lightroom materialize those values. Preparation
@@ -85,6 +93,11 @@ has settled, on completion as well as cancellation and error paths. Keep the
 run lock through that handoff. Results keep five aligned columns, a fixed header,
 and all rows in one scrolling table. Details belong to their photo row; do not
 replace the table with flattened list titles or a separate selected-row panel.
+Rows to check come first (the photo the batch stopped at, then Needs review,
+Skipped and Unprocessed), each group in selection order; the run report keeps
+selection order. Details show only the plain reason. The internal reason and
+error text of a Needs review row go in that cell's tooltip as one short line
+without the home folder, because users report problems with a screenshot of it.
 Validate large reports in Lightroom, including scrolling and closing the dialog.
 
 Camera-level readers in `CameraRoll.swift` follow each vendor's record

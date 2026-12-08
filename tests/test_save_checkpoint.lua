@@ -87,6 +87,27 @@ check(M.fingerprint(before)==M.fingerprint(reordered),'table key order does not 
 local noFlag=copy(before);noFlag.CropConstrainAspectRatio=nil
 local resetStore=M.open(catalog);resetStore:begin(photo,'photo',old,2,nil,reset)
 check(resetStore:classify(noFlag)=='reset','native reset can remove optional aspect flag')
+-- Lightroom leaves the aspect lock out while it is on and writes it later.
+resetStore:clear()
+local unrecorded=copy(before);unrecorded.CropConstrainAspectRatio=nil
+local lockOff=copy(before);lockOff.CropConstrainAspectRatio=false
+local lockStore=M.open(catalog);lockStore:begin(photo,'photo',unrecorded,2,frame)
+check(M.open(catalog):classify(before)=='unchanged','an unrecorded lock that is now on is the same crop')
+check(M.open(catalog):classify(lockOff)=='unknown','an unrecorded lock that is now off still needs review')
+local unrecordedFrame=copy(frame);unrecordedFrame.CropConstrainAspectRatio=nil
+lockStore:clear();lockStore:begin(photo,'photo',unrecorded,2,unrecordedFrame)
+check(M.open(catalog):classify(after)=='applied','an intended frame with an unrecorded lock matches the saved frame')
+local afterUnrecorded=copy(after);afterUnrecorded.CropConstrainAspectRatio=nil
+lockStore:complete(afterUnrecorded)
+check(M.open(catalog):classify(after)=='applied','a completed write whose lock was unrecorded reconciles')
+lockStore:clear();lockStore:begin(photo,'photo',before,2,frame)
+check(M.open(catalog):classify(unrecorded)=='unchanged','a recorded lock that is on matches one Lightroom left out')
+check(M.open(catalog):classify(lockOff)=='unknown','turning a recorded lock off still needs review')
+local unrecordedOld=copy(old);unrecordedOld.CropConstrainAspectRatio=nil
+lockStore:clear();lockStore:begin(photo,'photo',unrecordedOld,2,nil,reset)
+local reopened=M.open(catalog)
+check(reopened:classify(before)=='reset' and reopened:restoreValues()==nil,'restoration never writes a lock that was not recorded')
+lockStore:clear()
 local invalid=copy(before);invalid.CropAngle=0/0
 check(not pcall(function()M.crop(invalid)end),'nonfinite settings cannot be persisted')
 

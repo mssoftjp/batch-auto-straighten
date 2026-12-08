@@ -4,10 +4,15 @@
 local M = {}
 local function finite(n) return type(n)=='number' and n==n and math.abs(n)<math.huge end
 local function near(a,b) return finite(a) and math.abs(a-b)<1e-5 end
+-- Lightroom stores crops in the unrotated file's coordinates, while the
+-- dimensions metadata follows the displayed orientation. Mirrored
+-- orientations are absent because they also reverse the angle.
+local QUARTER_TURN={AB=false,BC=true,CD=false,DA=true}
 function M.context(photo, settings, reset)
   if type(photo.applyDevelopSettings)~='function' or type(settings)~='table' then return nil,'unsupported_sdk' end
   if settings.CropConstrainAspectRatio==false then return nil,'unlocked_aspect' end
-  if settings.orientation and settings.orientation~='AB' then return nil,'orientation' end
+  local quarterTurn=QUARTER_TURN[settings.orientation or 'AB']
+  if quarterTurn==nil then return nil,'orientation' end
   for _,key in ipairs({'PerspectiveVertical','PerspectiveHorizontal','PerspectiveRotate','PerspectiveAspect',
     'PerspectiveX','PerspectiveY','PerspectiveUpright','LensManualDistortionAmount'}) do
     if settings[key]~=nil and not near(settings[key],0) then return nil,'transform' end
@@ -18,6 +23,7 @@ function M.context(photo, settings, reset)
     and near(settings.CropTop,0) and near(settings.CropRight,1) and near(settings.CropBottom,1)) then return nil,'manual_crop' end
   local d=photo:getRawMetadata('dimensions')
   if type(d)~='table' or not finite(d.width) or not finite(d.height) or d.width<=0 or d.height<=0 then return nil,'dimensions' end
+  if quarterTurn then return {width=d.height,height=d.width} end
   return {width=d.width,height=d.height}
 end
 function M.roundAngle(angle)

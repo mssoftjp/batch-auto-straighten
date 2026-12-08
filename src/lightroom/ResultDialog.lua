@@ -1,6 +1,7 @@
 local LOC = (_PLUGIN and dofile(_PLUGIN.path .. "/Localization.lua")) or LOC
 local View = import "LrView"
 local Dialogs = import "LrDialogs"
+local Paths = import "LrPathUtils"
 local RunReport = dofile(_PLUGIN.path .. "/RunReport.lua")
 local M = {}
 local statusNames = {applied=LOC("$$$/BatchAutoStraighten/Text097=Applied"),noop=LOC("$$$/BatchAutoStraighten/Text023=Unchanged"),skip=LOC("$$$/BatchAutoStraighten/Text098=Skipped"),fail=LOC("$$$/BatchAutoStraighten/Text099=Needs review"),unprocessed=LOC("$$$/BatchAutoStraighten/Text033=Unprocessed")}
@@ -63,13 +64,6 @@ function M.rowValues(r)
   if r.status=="applied" and r.reason=="applied" then note="" end
   if r.mark then note=note .. (note~="" and " / " or "") .. r.mark end
   if cameraFallbacks[r.cameraFallback] then note=note .. (note~="" and "\n" or "") .. cameraFallbacks[r.cameraFallback] end
-  if r.status=="fail" then
-    local detail={tostring(r.reason or "")}
-    for _,key in ipairs({"detail","error","applyErr"}) do
-      if type(r[key])=="string" and r[key]~="" then detail[#detail+1]=r[key]:sub(1,1024) end
-    end
-    note=note .. "\n" .. table.concat(detail,": ")
-  end
   local name=r.filename or r.id or "—"
   if r.referenceFilename then
     note=note .. (note~="" and "\n" or "") .. LOC("$$$/BatchAutoStraighten/Text132=Reference: ") .. r.referenceFilename
@@ -83,6 +77,37 @@ function M.rowValues(r)
   end
   return {name,statusNames[r.status] or LOC("$$$/BatchAutoStraighten/Text033=Unprocessed"),change,M.methodLabel(r),note}
 end
+-- The internal reason and error text of a photo that needs review. Users send
+-- a screenshot of it when they report a problem, so it stays in the Details
+-- tooltip as one short line without their home folder.
+local DIAGNOSTIC_LIMIT=300
+function M.diagnostic(r)
+  if r.status~="fail" then return nil end
+  local parts={tostring(r.reason or "")}
+  for _,key in ipairs({"detail","error","applyErr"}) do
+    if type(r[key])=="string" and r[key]~="" then parts[#parts+1]=r[key] end
+  end
+  local text=table.concat(parts,": "):gsub('%[string "([^"]+)"%]',"%1")
+  local home=Paths.getStandardFilePath("home")
+  if home and home~="" then text=text:gsub(home:gsub("%p","%%%0"),"~") end
+  text=text:gsub("%s*\n%s*"," ")
+  if #text>DIAGNOSTIC_LIMIT then text=text:sub(1,DIAGNOSTIC_LIMIT-3) .. "..." end
+  return string.format(LOC("$$$/BatchAutoStraighten/DiagnosticLine=Diagnostic information: %s"),text)
+end
+-- Photos to check come first: the one the batch stopped at, then Needs review,
+-- Skipped and Unprocessed. Each group keeps the order of the selection.
+local displayRank={fail=1,skip=2,unprocessed=3,applied=4,noop=5}
+function M.displayOrder(rows)
+  local entries={}
+  for i,r in ipairs(rows) do entries[i]={row=r,index=i,rank=r.stoppedBatch and 0 or displayRank[r.status] or 6} end
+  table.sort(entries,function(a,b)
+    if a.rank~=b.rank then return a.rank<b.rank end
+    return a.index<b.index
+  end)
+  local ordered={}
+  for i,entry in ipairs(entries) do ordered[i]=entry.row end
+  return ordered
+end
 function M.show(rows, stopTitle, maybeChanged)
   local f=View.osFactory()
   local counts = RunReport.counts(rows)
@@ -94,23 +119,36 @@ function M.show(rows, stopTitle, maybeChanged)
   local heading=stopTitle or (counts.unprocessed>0 and LOC("$$$/BatchAutoStraighten/Text058=Processing stopped."))
     or (counts.fail>0 and LOC("$$$/BatchAutoStraighten/Text138=Some Photos Need Review") or LOC("$$$/BatchAutoStraighten/Text139=Batch Complete"))
   local widths={160,92,128,136,204}
-  local function tableRow(values,header)
+  local function tableRow(values,header,diagnostic)
     local cells={spacing=10}
     for col,value in ipairs(values) do
+      local tooltip=not header and value or nil
+      if col==5 and diagnostic then tooltip=(value~="" and value .. "\n" or "") .. diagnostic end
       cells[#cells+1]=f:static_text {title=value,width=widths[col],height_in_lines=header and 1 or 2,
-        font=header and "<system/bold>" or "<system>",selectable=not header,tooltip=not header and value or nil}
+        font=header and "<system/bold>" or "<system>",selectable=not header,tooltip=tooltip}
     end
     return f:row(cells)
   end
   local body={spacing=3}
-  for _,r in ipairs(rows) do
-    body[#body+1]=tableRow(M.rowValues(r),false)
+  local stoppedAt
+  for _,r in ipairs(M.displayOrder(rows)) do
+    if r.stoppedBatch then stoppedAt=r end
+    body[#body+1]=tableRow(M.rowValues(r),false,M.diagnostic(r))
     body[#body+1]=f:separator {fill_horizontal=1}
   end
   local main={spacing=10,
     f:static_text {title=heading,font="<system/bold>",width=780},
     f:static_text {title=summary,width=780},
   }
+  if stoppedAt then
+    main[#main+1]=f:static_text {title=string.format(LOC("$$$/BatchAutoStraighten/StoppedAt=The batch stopped at %s, which is listed first."),
+      stoppedAt.filename or stoppedAt.id or "—"),width=780}
+  end
+  if counts.unprocessed>0 then
+    main[#main+1]=f:static_text {title=counts.unprocessed==1
+      and LOC("$$$/BatchAutoStraighten/NotProcessedOne=1 photo was not processed. Completed adjustments were kept.")
+      or string.format(LOC("$$$/BatchAutoStraighten/NotProcessedMany=%d photos were not processed. Completed adjustments were kept."),counts.unprocessed),width=780}
+  end
   if maybeChanged then main[#main+1]=f:static_text {title=LOC("$$$/BatchAutoStraighten/Text145=Photos marked Needs review may have changed. Check their History panel in Lightroom."),width=780} end
   main[#main+1]=f:static_text {title=string.format(LOC("$$$/BatchAutoStraighten/ResultList=All photos (%d)"),#rows),width=780}
   main[#main+1]=tableRow({LOC("$$$/BatchAutoStraighten/Text146=Photo"),LOC("$$$/BatchAutoStraighten/Text147=Result"),LOC("$$$/BatchAutoStraighten/Text148=Angle"),LOC("$$$/BatchAutoStraighten/Text161=Method"),LOC("$$$/BatchAutoStraighten/Text149=Details")},true)

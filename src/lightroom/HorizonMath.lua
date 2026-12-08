@@ -205,6 +205,20 @@ local nativeCropKeys = {
   CropAngle=true, CropLeft=true, CropTop=true, CropRight=true, CropBottom=true,
   CropConstrainAspectRatio=true,
 }
+-- Lightroom omits crop settings that still have their defaults and writes
+-- them later, for example when the Crop tool opens. Both forms are the same crop.
+local cropDefaults = {
+  CropAngle=0, CropLeft=0, CropTop=0, CropRight=1, CropBottom=1,
+  CropConstrainAspectRatio=true,
+}
+function HorizonMath.withCropDefaults(settings)
+  local out = {}
+  for k,v in pairs(settings) do out[k] = v end
+  for k,v in pairs(cropDefaults) do
+    if out[k] == nil then out[k] = v end
+  end
+  return out
+end
 function HorizonMath.nonCropSettingsEqual(a, b)
   if type(a) ~= "table" or type(b) ~= "table" then return false end
   for k,v in pairs(a) do

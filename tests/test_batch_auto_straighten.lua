@@ -248,15 +248,15 @@ do
   eq(groups[2].shared, false, "individual second")
 end
 
-local function collectText(node, acc)
+local function collectText(node, acc, field)
   if type(node) ~= "table" then
     return
   end
-  if type(node.title) == "string" then
-    acc[#acc + 1] = node.title
+  if type(node[field or "title"]) == "string" then
+    acc[#acc + 1] = node[field or "title"]
   end
   for i = 1, #node do
-    collectText(node[i], acc)
+    collectText(node[i], acc, field)
   end
 end
 
@@ -391,6 +391,7 @@ local function run(opts)
         copy[k] = v
       end
       copy.CropAngle = -self.savedAngle
+      if opts.omitDefaultCrop and opts.omitDefaultCrop(self, ctx) then copy.CropAngle = nil end
       return copy
     end
     function photo:requestJpegThumbnail(w, h, callback)
@@ -495,7 +496,9 @@ local function run(opts)
     moduleName = name
   end
   function ctx.setTool(name) tool = name end
+  function ctx.setValues() return setValues end
   function ctx.cancel() canceledAt = 0 end
+  function ctx.advance(seconds) now = now + seconds end
   local hidden={}
   function ctx.hide(photo)
     hidden[photo]=true
@@ -532,6 +535,8 @@ local function run(opts)
   end
   function catalog:withWriteAccessDo(name,fn,params)
     if opts.markTimeout then return "aborted" end
+    local status=opts.writeAccessStatus and opts.writeAccessStatus(name,ctx)
+    if status then return status end
     fn()
     return "executed"
   end
@@ -898,7 +903,10 @@ local function run(opts)
           self.record.state='complete';self.record.after=settings
           result.checkpointCompletes=(result.checkpointCompletes or 0)+1
         end
-        function checkpoint:clear() self.record={state='clear'} end
+        function checkpoint:clear()
+          if opts.checkpointClearFails then error('checkpoint clear failed') end
+          self.record={state='clear'}
+        end
         result.checkpoint=checkpoint;return checkpoint
       end}
     end
@@ -2595,9 +2603,120 @@ for _,case in ipairs({"always_dropped","crop_edit","exposure_edit","selection","
       if dropped and case=="crop_edit" then p.settings.CropLeft=.2 end
       if dropped and case=="exposure_edit" then p.settings.Exposure2012=1 end
     end}
-  eq(r.resets,case=="always_dropped" and 2 or 1,case.." never retries over a change")
+  if case=="always_dropped" then
+    ok(r.resets>1 and r.resets<=4,case.." retries a bounded number of times")
+  else
+    eq(r.resets,1,case.." never retries over a change")
+  end
   eq(#r.setValues,0,case.." never writes the target after an unconfirmed reset")
   eq(r.summary.applied,0,case.." cannot be reported as applied")
+end
+
+-- Lightroom can ignore several Develop writes right after a photo opens.
+-- Untouched writes are repeated a bounded number of times, never over a change.
+do
+  local r=run{n=1,clockStep=0.05,dropSetValue=function(attempt)return attempt<=3 end}
+  eq(#r.setValues,4,"an angle write ignored three times is sent a fourth time")
+  eq(r.summary.applied,1,"the fourth angle write completes the photo")
+  local codec=realDofile(plugin .. "/dkjson.lua")
+  local checks=assert(codec.decode(r.diagnostics)).angleChecks or {}
+  eq(checks[1] and checks[1].writeAttempts,4,"the run report records how many angle writes were sent")
+  r=run{n=2,clockStep=0.05,startAngle=2,options={adjustedPhotoAction="reset"},
+    dropReset=function(attempt)return attempt<=3 end}
+  eq(r.resets,5,"a reset ignored three times is sent a fourth time, then the next photo resets once")
+  eq(r.summary.applied,2,"the batch continues after a reset accepted at the fourth attempt")
+  r=run{n=2,clockStep=0.05,startAngle=2,options={adjustedPhotoAction="reset"},dropReset=function()return true end}
+  eq(r.resets,4,"a reset is sent at most four times")
+  eq(r.summary.unprocessed,1,"a reset that is never accepted still stops the batch")
+  eq(r.checkpoint.record.state,"pending","a reset that is never accepted keeps its recovery record")
+  -- Results name the photo the batch stopped at and list it first.
+  eq(r.report.rows[1].stoppedBatch,true,"the photo that stopped the batch is marked for the results")
+  eq(r.report.rows[2].stoppedBatch,nil,"the unprocessed photo is not")
+  local stopTexts={};collectText(r.resultInfo.contents,stopTexts)
+  ok(table.concat(stopTexts,"\n"):find("fake.jpgで処理が止まりました。",1,true),"the results name the photo the batch stopped at")
+  ok(table.concat(stopTexts,"\n"):find("1枚は処理されていません。",1,true),"the results count the unprocessed photos")
+  -- A brief move of the slider to any value but the one sent, even one that
+  -- returns, ends the retries.
+  local reads=0
+  r=run{n=1,clockStep=0.05,startAngle=2,options={adjustedPhotoAction="reset"},dropReset=function()return true end,
+    onGetValue=function(key,value,ctx)
+      if key~="straightenAngle" or ctx.moduleName()~="develop" then return value end
+      reads=reads+1
+      return reads==6 and value+0.005 or value
+    end}
+  eq(r.resets,1,"a reset is not repeated after the slider moved by 0.005")
+  reads=0
+  r=run{n=1,clockStep=0.05,dropSetValue=function()return true end,
+    onGetValue=function(key,value,ctx)
+      if key~="straightenAngle" or #ctx.setValues()==0 then return value end
+      reads=reads+1
+      return reads==2 and value+0.005 or value
+    end}
+  eq(#r.setValues,1,"an angle write is not repeated after the slider moved by 0.005")
+  local check=assert(codec.decode(r.diagnostics)).angleChecks[1]
+  eq(check.retryEnd and check.retryEnd.why,"ui","the run report records that the slider moved")
+  eq(check.uiBefore,0,"the run report records the slider value before the write")
+  -- A crop edge that moves by less than the general 1e-4 settings tolerance
+  -- still counts as a change: the write is not sent again over it.
+  local nudged=false
+  r=run{n=1,clockStep=0.05,direct=true,options={photoDisplayMode="openEachPhoto",adjustedPhotoAction="skip"},
+    photos={{settings={PerspectiveVertical=10}}},dropSetValue=function()return true end,
+    onGetDevelopSettings=function(p,ctx)
+      if #ctx.setValues()>0 and not nudged then nudged=true;p.settings.CropLeft=p.settings.CropLeft+5e-5 end
+    end}
+  eq(#r.setValues,1,"an angle write is not repeated after a crop edge moved by 5e-5")
+  check=assert(codec.decode(r.diagnostics)).angleChecks[1]
+  eq(check.retryEnd and check.retryEnd.key,"CropLeft","the run report records which crop setting moved")
+  -- The retry's own checks can use up the time left to confirm it.
+  r=run{n=1,clockStep=0.01,dropSetValue=function()return true end,
+    onGetDevelopSettings=function(_,ctx)if #ctx.setValues()>0 then ctx.advance(1.2) end end}
+  eq(#r.setValues,2,"no write is sent without a second left to confirm it")
+  check=assert(codec.decode(r.diagnostics)).angleChecks[1]
+  eq(check.retryEnd and check.retryEnd.why,"late","the run report records a retry that ran out of time")
+  -- A never-cropped photo has no crop settings until Lightroom writes their
+  -- defaults, as it did live when the Crop tool opened under an ignored write.
+  r=run{n=1,clockStep=0.05,options={adjustedPhotoAction="reset"},photos={{settings={PerspectiveVertical=10}}},
+    omitDefaultCrop=function(_,ctx)return #ctx.setValues()==0 end,
+    onGetDevelopSettings=function(p,ctx)if #ctx.setValues()>0 then p.settings.CropConstrainAspectRatio=true end end,
+    dropSetValue=function(attempt)return attempt==1 end}
+  eq(#r.setValues,2,"an angle write ignored on a never-cropped photo is sent again")
+  eq(r.summary.applied,1,"the repeated write completes the never-cropped photo")
+  -- Live, the slider of an ignored write showed the value just sent, then
+  -- the old value again, while the catalog never changed.
+  local function echo(after)
+    local reads=0
+    return function(key,value,ctx)
+      local sent=ctx.setValues()
+      if key~="straightenAngle" or #sent~=1 then return value end
+      reads=reads+1
+      return after(reads,sent[1].value,value)
+    end
+  end
+  r=run{n=1,clockStep=0.05,dropSetValue=function(attempt)return attempt==1 end,
+    onGetValue=echo(function(reads,sent,value)return reads==1 and sent or value end)}
+  eq(#r.setValues,2,"an ignored write whose slider briefly showed it is sent again")
+  eq(r.summary.applied,1,"the repeated write completes the photo")
+  check=assert(codec.decode(r.diagnostics)).angleChecks[1]
+  eq(check.echo and check.echo.at,1,"the run report records when the slider showed the write")
+  ok(check.echo and type(check.echo.back)=="number","the run report records when the slider went back")
+  r=run{n=1,clockStep=0.05,dropSetValue=function()return true end,
+    onGetValue=echo(function(_,sent)return sent end)}
+  eq(#r.setValues,1,"a write is not sent again while the slider shows it")
+  r=run{n=1,clockStep=0.05,dropSetValue=function()return true end,
+    onGetValue=echo(function(reads,sent,value)
+      if reads==1 then return sent elseif reads==2 then return value+0.005 end
+      return value
+    end)}
+  eq(#r.setValues,1,"a write is not sent again after the slider showed a third value")
+  local dropped,echoed=false,false
+  r=run{n=1,clockStep=0.05,startAngle=2,options={adjustedPhotoAction="reset"},
+    dropReset=function(attempt)dropped=attempt==1;return dropped end,
+    onGetValue=function(key,value)
+      if key=="straightenAngle" and dropped and not echoed then echoed=true;return 0 end
+      return value
+    end}
+  eq(r.resets,2,"an ignored reset whose slider briefly showed zero is sent again")
+  eq(r.summary.applied,1,"the repeated reset completes the photo")
 end
 
 do
@@ -2721,7 +2840,8 @@ do
   eq(o.sameNameMode,"matchRaw","new install matches same-name files to RAW/DNG")
   eq(o.overLimitAction,"review","new install reviews over-limit corrections")
   eq(o.adjustedPhotoAction,"skip","new install protects existing angles")
-  eq(o.tiltSource,"inCameraData","new install prefers capture-time data")
+  eq(o.tiltSource,"imageAnalysis","new install estimates tilt from the image")
+  eq(P.defaults({runOptions={tiltSource="inCameraData"}}).tiltSource,"inCameraData","a saved camera-level choice is kept")
   eq(o.maxLeftAngle,3,"new install uses three-degree left limit")
   eq(o.maxRightAngle,3,"new install uses three-degree right limit")
   eq(o.skippedColorLabelAction,"keep","default does not mark")
@@ -3285,19 +3405,342 @@ do
  ok(context~=nil,"reset permits recomputing centered crop")
  local unlocked=r.photos[1]:getDevelopSettings();unlocked.CropConstrainAspectRatio=false
  eq(Crop.context(r.photos[1],unlocked,true),nil,"unlocked aspect uses native crop path")
- local rotated=r.photos[1]:getDevelopSettings();rotated.orientation="BC"
- eq(Crop.context(r.photos[1],rotated,true),nil,"rotation uses native crop path")
+ local rotated=r.photos[1]:getDevelopSettings();rotated.orientation="BA"
+ eq(Crop.context(r.photos[1],rotated,true),nil,"mirrored orientation uses native crop path")
  rotated.orientation="AB";rotated.PerspectiveUpright=1
  eq(Crop.context(r.photos[1],rotated,true),nil,"Upright uses native crop path")
  eq(Crop.frame({width=6000,height=4000},46),nil,"direct frame rejects out-of-range angle")
+end
+
+-- Develop saved this crop for a 4800x3200 file shown upright as 3200x4800.
+-- A direct write to a quarter-turned photo must reproduce Lightroom's own values.
+do
+ local Crop=dofile(plugin.."/DirectCrop.lua")
+ local function shown(width,height)
+  return {applyDevelopSettings=function()end,
+   getRawMetadata=function(_,key)if key=="dimensions" then return {width=width,height=height}end end}
+ end
+ local developSaved={CropAngle=-1.43,CropLeft=0.010026,CropTop=0.036094,CropRight=0.989974,
+  CropBottom=0.963906,CropConstrainAspectRatio=true}
+ for _,orientation in ipairs({"BC","DA"}) do
+  local context=Crop.context(shown(3200,4800),{orientation=orientation},true)
+  ok(context and Crop.matches(developSaved,Crop.frame(context,1.43)),orientation.." direct frame matches Develop")
+ end
+ local halfTurn=Crop.context(shown(4800,3200),{orientation="CD"},true)
+ ok(halfTurn and Crop.matches(developSaved,Crop.frame(halfTurn,1.43)),"CD direct frame matches Develop")
+ local upright=Crop.context(shown(4800,3200),{orientation="AB"},true)
+ local unknown=Crop.context(shown(4800,3200),{},true)
+ ok(unknown and unknown.width==upright.width and unknown.height==upright.height,
+  "a photo without an orientation key is treated as upright, as in 0.20.0")
+ for _,orientation in ipairs({"BA","CB","DC","AD"}) do
+  local context,why=Crop.context(shown(4800,3200),{orientation=orientation},true)
+  ok(context==nil and why=="orientation",orientation.." mirrored photo stays on the Develop path")
+ end
+ local r=run{module="library",direct=true,options={adjustedPhotoAction="skip"},
+  photos={{settings={orientation="BC"},dimensions={width=4000,height=6000}}}}
+ eq(r.summary.applied,1,"quarter-turned photo is straightened")
+ eq(r.photos[1].directWrites,1,"quarter-turned photo uses direct write")
+ eq(#r.setValues,0,"quarter-turned photo never opens Develop for its angle")
+ ok(Crop.matches(r.photos[1].settings,Crop.frame({width=6000,height=4000},r.photos[1].savedAngle)),
+  "quarter-turned crop uses the unrotated file size")
+end
+
+-- Develop's Straighten slider can still show the previous photo after the
+-- Crop tool reports ready. The angle to correct from comes from the catalog,
+-- and Develop must first agree with it.
+do
+ local codec=realDofile(plugin .. "/dkjson.lua")
+ local function staleFor(reads,value,photo)
+  local count=0
+  return function(key,real,ctx)
+   if key~="straightenAngle" or ctx.moduleName()~="develop" then return real end
+   if photo and ctx.activePhoto()~=ctx.photos[photo] then return real end
+   count=count+1
+   return count<=reads and value or real
+  end
+ end
+ local r=run{n=1,options={adjustedPhotoAction="skip"},helper=function()return {kind="horizon",degrees=1}end,
+  onGetValue=function(key,real)return key=="straightenAngle" and 2 or real end}
+ eq(#r.setValues,0,"a slider that never agrees with the catalog is never written")
+ eq(r.summary.fail,1,"a slider that never agrees with the catalog needs review")
+ r=run{n=1,clockStep=0.05,options={adjustedPhotoAction="skip"},helper=function()return {kind="horizon",degrees=1}end,
+  onGetValue=staleFor(3,2)}
+ eq(r.summary.applied,1,"a slider that catches up is straightened")
+ eq(r.photos[1].savedAngle,-1,"the target comes from the catalog angle, not the stale slider")
+ eq(assert(codec.decode(r.diagnostics)).sliderWaits,1,"the wait for the slider is recorded")
+ r=run{n=1,clockStep=0.05,startAngle=2.4,options={adjustedPhotoAction="reset"},
+  helper=function()return {kind="horizon",degrees=1}end,onGetValue=staleFor(3,0)}
+ eq(r.resets,1,"a stale zero slider cannot skip the requested crop reset")
+ eq(r.summary.applied,1,"the reset photo is straightened after the slider catches up")
+ r=run{sameNameMode="matchRaw",clockStep=0.05,options={adjustedPhotoAction="skip"},
+  photos={{path="/a/a.ARW",fileFormat="RAW"},{path="/a/a.JPG",fileFormat="JPEG"}},
+  helper=function()return {kind="horizon",degrees=2}end,onGetValue=staleFor(3,-2,2)}
+ eq(r.photos[2].savedAngle,-2,"a follower whose stale slider equals the shared angle is still written")
+ eq(r.summary.noop,0,"a stale follower is not reported as already aligned")
+ local function mirroredRun(onGetValue)
+  return run{n=1,clockStep=0.05,options={adjustedPhotoAction="skip"},photos={{settings={orientation="BA",CropAngle=0}}},
+   helper=function()return {kind="horizon",degrees=1}end,onGetValue=onGetValue}
+ end
+ local fresh=mirroredRun()
+ ok(fresh.photos[1].savedAngle~=0,"a mirrored photo with a current slider is straightened")
+ r=mirroredRun(staleFor(3,0.5))
+ eq(r.summary.applied,1,"a mirrored photo whose slider catches up is straightened")
+ eq(r.photos[1].savedAngle,fresh.photos[1].savedAngle,"a mirrored photo's target comes from the catalog angle, not the stale slider")
+ r=mirroredRun(function(key,real)return key=="straightenAngle" and 0.5 or real end)
+ eq(#r.setValues,0,"a mirrored photo whose slider never agrees with the catalog is never written")
+ eq(r.summary.fail,1,"a mirrored photo whose slider never agrees with the catalog needs review")
+ -- Lightroom crops before it mirrors a photo, so the angle that levels a
+ -- mirrored photo on screen has the opposite sign (measured live on flipped copies).
+ local function target(photos,options,helper)
+  local o={adjustedPhotoAction="skip"};for k,v in pairs(options or {}) do o[k]=v end
+  local run1=run{sameNameMode=#photos>1 and "matchRaw" or nil,clockStep=0.05,options=o,photos=photos,helper=helper}
+  eq(run1.summary.applied,#photos,"every photo is straightened")
+  local values={};for _,w in ipairs(run1.setValues) do values[#values+1]=w.value end
+  return values
+ end
+ local analysis=function()return {kind="horizon",degrees=1}end
+ local upright=target({{settings={orientation="AB"}}},nil,analysis)[1]
+ local mirrored=target({{settings={orientation="BA"}}},nil,analysis)[1]
+ ok(upright~=0 and mirrored==-upright,"image analysis turns a mirrored photo the other way")
+ local group=target({{path="/a/a.ARW",fileFormat="RAW",settings={orientation="BA"}},
+  {path="/a/a.JPG",fileFormat="JPEG",settings={orientation="AB"}}},nil,analysis)
+ ok(group[1]==mirrored and group[2]==mirrored,"an upright follower takes a mirrored reference's slider angle")
+ local roll=function()return {roll_only=true,roll_degrees=2.5,make="Canon"}end
+ eq(target({{settings={orientation="BA"}}},{tiltSource="inCameraData"},roll)[1],
+  target({{settings={orientation="AB"}}},{tiltSource="inCameraData"},roll)[1],
+  "the recorded camera level is not mirrored")
+ local previews={}
+ for _,orientation in ipairs({"AB","BA"}) do
+  previews[orientation]=run{n=1,photos={{settings={orientation=orientation}}},
+   options={maxLeftAngle=0.5,maxRightAngle=0.5,overLimitAction="review"},reviewAction="skip"}.previewDegrees
+ end
+ ok(previews.AB~=0 and previews.BA==previews.AB,"the review preview turns a mirrored photo as it will look")
+ -- The slider agrees for the readiness check, then shows a stale value
+ -- again before the write. The correction must still start from the catalog.
+ local reads=0
+ r=run{n=1,clockStep=0.05,options={adjustedPhotoAction="skip"},helper=function()return {kind="horizon",degrees=1}end,
+  onGetValue=function(key,real,ctx)
+   if key~="straightenAngle" or ctx.moduleName()~="develop" or #ctx.setValues()>0 then return real end
+   reads=reads+1
+   return reads>2 and 2 or real
+  end}
+ eq(r.photos[1].savedAngle,-1,"a slider that turns stale after agreeing cannot change the target")
+end
+
+-- A setting Lightroom fills in after a direct write still stops the batch,
+-- but the run report must name it so a field report can be diagnosed.
+do
+ local codec=realDofile(plugin .. "/dkjson.lua")
+ for _,change in ipairs({{"CameraProfileDigest","ABC123"},{"Exposure2012",1}}) do
+  local r=run{module="library",direct=true,options={adjustedPhotoAction="skip"},photos={{},{}},
+   onDirectWrite=function(photo)photo.settings[change[1]]=change[2] end}
+  eq(r.summary.unprocessed,1,change[1].." changed after a direct write stops the batch")
+  eq(r.checkpoint.record.state,"pending",change[1].." changed after a direct write keeps the recovery record")
+  local found=false
+  for _,check in ipairs(assert(codec.decode(r.diagnostics)).settingsChecks or {}) do
+   if check.phase=="direct_save" then
+    for _,c in ipairs(check.changes) do found=found or c.key==change[1] end
+   end
+  end
+  ok(found,change[1].." changed after a direct write is named in the run report")
+ end
+end
+
+-- The run report must say why a photo left the direct path, so a field
+-- report can tell a Develop write from a display-mode choice.
+do
+ local r=run{module="library",direct=true,options={adjustedPhotoAction="skip"},
+  photos={{path="/a/flipped.JPG",settings={orientation="BA"}},{path="/a/upright.JPG",settings={PerspectiveVertical=1}},{}}}
+ local codec=realDofile(plugin .. "/dkjson.lua")
+ local diagnostic=assert(codec.decode(r.diagnostics))
+ local rejects=diagnostic.directRejects or {}
+ local named={}
+ for _,entry in ipairs(diagnostic.directRejectPhotos or {}) do named[entry.photo]=entry.reason end
+ eq(named["flipped.JPG"],"orientation","the run report names the mirrored photo")
+ eq(named["upright.JPG"],"transform","the run report names the transformed photo")
+ eq(rejects.orientation,1,"mirrored photo is recorded as an orientation reject")
+ eq(rejects.transform,1,"transformed photo is recorded as a transform reject")
+ eq(r.photos[3].directWrites,1,"eligible photo still uses direct write")
+end
+
+-- With only a timeout, Lightroom returns "aborted" when it never ran the
+-- write function, so the photo is untouched and the batch can go on.
+do
+ local function abortFirstCrop(status)
+  local seen=false
+  return function(name)
+   if name=="Batch Auto Straighten" and not seen then seen=true;return status end
+  end
+ end
+ local r=run{module="library",direct=true,options={adjustedPhotoAction="skip"},photos={{},{}},
+  writeAccessStatus=abortFirstCrop("aborted")}
+ eq(r.photos[1].directWrites,nil,"write that never started leaves the photo untouched")
+ eq(r.summary.fail,1,"photo whose write never started needs review")
+ eq(r.summary.applied,1,"batch continues after a write that never started")
+ eq(r.summary.unprocessed,0,"no photo is left unprocessed after a write that never started")
+ ok(not r.summary.body:find("変更済みの可能性",1,true),"untouched photo is not reported as possibly changed")
+ eq(r.checkpoint.record.state~="pending",true,"no pending record remains for the untouched photo")
+ r=run{module="library",direct=true,options={adjustedPhotoAction="skip"},photos={{},{}},
+  writeAccessStatus=abortFirstCrop("queued")}
+ eq(r.summary.unprocessed,1,"an undocumented write status still stops the batch")
+ r=run{module="library",direct=true,options={adjustedPhotoAction="skip"},photos={{},{}},checkpointClearFails=true,
+  writeAccessStatus=abortFirstCrop("aborted")}
+ eq(r.summary.unprocessed,1,"a record that cannot be cleared stops the batch")
+ local seen=false
+ r=run{module="library",direct=true,options={adjustedPhotoAction="skip"},photos={{},{}},
+  writeAccessStatus=function(name,ctx)
+   if name=="Batch Auto Straighten" and not seen then seen=true;ctx.cancel();return "aborted" end
+  end}
+ eq(r.summary.applied,0,"Stop pressed while waiting for write access processes no more photos")
+ eq(r.photos[2].directWrites,nil,"Stop pressed while waiting for write access leaves the next photo alone")
+ -- Each refusal costs the whole wait, so a catalog that stays busy stops the batch.
+ local function abortCrops(pattern)
+  local n=0
+  return function(name)
+   if name~="Batch Auto Straighten" then return nil end
+   n=n+1
+   if pattern[n] then return "aborted" end
+  end
+ end
+ r=run{module="library",direct=true,options={adjustedPhotoAction="skip"},photos={{},{},{}},
+  writeAccessStatus=abortCrops({true,true})}
+ eq(r.summary.fail,2,"two refused writes in a row both need review")
+ eq(r.summary.unprocessed,1,"a second refused write in a row stops the batch")
+ r=run{module="library",direct=true,options={adjustedPhotoAction="skip"},photos={{},{},{}},
+  writeAccessStatus=abortCrops({true,false,true})}
+ eq(r.summary.applied,1,"a write that succeeds between refusals is kept")
+ eq(r.summary.unprocessed,0,"refusals separated by a success do not stop the batch")
+ -- A fourth photo shows whether the batch stopped at the second refusal.
+ r=run{module="library",direct=true,clockStep=0.05,options={adjustedPhotoAction="skip"},
+  photos={{},{settings={orientation="BA"}},{},{}},writeAccessStatus=abortCrops({true,true})}
+ eq(r.photos[2].savedAngle~=0 and #r.setValues>0,true,"the mirrored photo between the refusals is saved through Develop")
+ eq(r.summary.fail,2,"both refused photos need review")
+ eq(r.summary.applied,2,"refusals separated by a Develop save do not stop the batch")
+ eq(r.summary.unprocessed,0,"no photo is left unprocessed after refusals separated by a Develop save")
+end
+
+-- Show each photo saves in Library as Minimize view changes does, then opens
+-- the saved photo in Develop. Lightroom can ignore a crop reset sent through
+-- Develop, so an eligible photo never depends on one.
+do
+ local codec=realDofile(plugin .. "/dkjson.lua")
+ local function report(r) return assert(codec.decode(r.diagnostics)) end
+ local writeModules={}
+ local r=run{n=2,module="library",direct=true,startAngle=2,options={adjustedPhotoAction="reset",photoDisplayMode="openEachPhoto"},
+  dropReset=function()return true end,dropSetValue=function()return true end,
+  onDirectWrite=function(photo,_,ctx)
+   writeModules[#writeModules+1]=ctx.moduleName()
+   ok(ctx.activePhoto()==photo,"show each saves the photo it selected")
+  end}
+ eq(r.summary.applied,2,"show each saves eligible photos although Develop ignores every write")
+ eq(r.resets or 0,0,"show each sends no crop reset through Develop for an eligible photo")
+ eq(#r.setValues,0,"show each sends no angle through Develop for an eligible photo")
+ for i,p in ipairs(r.photos) do eq(p.directWrites,1,"show each saves photo "..i.." once") end
+ eq(table.concat(writeModules,","),"library,library","show each saves in Library")
+ eq(report(r).displayChecks.shown,2,"show each opens every saved photo in Develop")
+ local developSwitches=0
+ for _,name in ipairs(r.switchEvents) do if name=="develop" then developSwitches=developSwitches+1 end end
+ eq(developSwitches,2,"show each opens Develop once per saved photo")
+ eq(#r.selectToolEvents,0,"showing a saved photo opens no Crop tool")
+
+ r=run{n=2,module="library",direct=true,ignoreSwitch=true,options={adjustedPhotoAction="skip",photoDisplayMode="openEachPhoto"}}
+ eq(r.summary.applied,2,"a photo Develop does not open keeps its save and the batch goes on")
+ eq(r.summary.unprocessed,0,"Develop not opening does not stop the batch")
+ eq(report(r).displayChecks.notShown,2,"photos that could not be shown are counted")
+
+ local filled=false
+ r=run{n=2,module="library",direct=true,options={adjustedPhotoAction="skip",photoDisplayMode="openEachPhoto"},
+  onGetDevelopSettings=function(photo,ctx)
+   if ctx.moduleName()=="develop" and photo.directWrites and not filled then filled=true;photo.settings.CameraProfileDigest="ABC123" end
+  end}
+ eq(r.summary.applied,1,"a saved photo keeps its result when Develop changes it on opening")
+ eq(r.summary.unprocessed,1,"a change made while showing a saved photo stops the batch")
+ eq(r.photos[2].directWrites,nil,"no photo is saved after such a change")
+ local named=false
+ for _,check in ipairs(report(r).settingsChecks or {}) do named=named or check.phase=="after_display" end
+ ok(named,"the change made while showing is named in the run report")
+
+ local moved=false
+ r=run{n=2,module="library",direct=true,options={adjustedPhotoAction="skip",photoDisplayMode="openEachPhoto",processedFlagAction="pick"},
+  onGetDevelopSettings=function(photo,ctx)
+   if ctx.moduleName()=="develop" and photo.directWrites and not moved then moved=true;photo.savedAngle=photo.savedAngle+1 end
+  end}
+ eq(r.summary.applied,0,"a photo whose angle changed while shown is not reported as straightened")
+ eq(r.summary.fail,1,"a photo whose angle changed while shown needs review")
+ eq(r.report.rows[1].stoppedBatch,true,"the results name that photo as where the batch stopped")
+ eq(r.report.rows[1].after,r.photos[1].savedAngle,"the results show the angle the photo has now")
+ eq(r.photos[1].pickStatus,0,"a photo whose angle changed while shown gets no processed mark")
+ eq(r.summary.unprocessed,1,"a changed angle while showing stops the batch")
+ eq(r.photos[2].directWrites,nil,"no photo is saved after the angle changed")
+
+ filled=false
+ r=run{sameNameMode="matchRaw",module="library",direct=true,options={adjustedPhotoAction="skip",photoDisplayMode="openEachPhoto"},
+  photos={{path="/dir/IMG.ARW",fileFormat="RAW"},{path="/dir/IMG.JPG",fileFormat="JPEG"}},
+  onGetDevelopSettings=function(photo,ctx)
+   if ctx.moduleName()=="develop" and photo==ctx.photos[1] and photo.directWrites and not filled then filled=true;photo.settings.Exposure2012=1 end
+  end}
+ eq(r.photos[1].directWrites,1,"a reference is saved before it is shown")
+ eq(r.photos[2].directWrites,nil,"a follower is not saved after its reference changed while shown")
+ eq(r.summary.unprocessed,1,"that follower is left unprocessed")
+
+ -- A settings read that differs once and then returns, as reads can while
+ -- Develop opens a photo, is not a change.
+ local reads=0
+ r=run{n=2,clockStep=0.05,module="library",direct=true,options={adjustedPhotoAction="skip",photoDisplayMode="openEachPhoto"},
+  onGetDevelopSettings=function(photo,ctx)
+   if ctx.moduleName()~="develop" or not photo.directWrites then return end
+   reads=reads+1
+   if reads==1 then photo.settings.Exposure2012=1 elseif reads==2 then photo.settings.Exposure2012=0 end
+  end}
+ eq(r.summary.applied,2,"a settings read that differs once while showing does not stop the batch")
+ eq(r.summary.unprocessed,0,"no photo is left unprocessed after a transitional read")
+
+ -- Photos saved in Library and photos written in Develop can alternate.
+ for _,flag in ipairs({"default","pick"}) do
+  r=run{module="library",direct=true,options={adjustedPhotoAction="skip",photoDisplayMode="openEachPhoto",
+    processedFlagAction=flag=="pick" and "pick" or nil},
+   photos={{},{settings={PerspectiveVertical=1,Exposure2012=0}},{}}}
+  eq(r.summary.applied,3,flag..": show each completes Library and Develop photos in turn")
+  eq(r.photos[1].directWrites,1,flag..": the first photo is saved in Library")
+  eq(r.photos[2].directWrites,nil,flag..": the transformed photo is written in Develop")
+  eq(r.photos[3].directWrites,1,flag..": Library saves resume after a Develop photo")
+  eq(report(r).displayChecks.shown,2,flag..": only photos saved in Library need a separate display step")
+  if flag=="pick" then
+   for i,p in ipairs(r.photos) do eq(p.pickStatus,1,"pick: photo "..i.." is flagged") end
+  end
+ end
+
+ r=run{n=1,module="library",direct=true,options={adjustedPhotoAction="skip",photoDisplayMode="openEachPhoto"},
+  helper=function()return {kind="horizon",degrees=0} end}
+ eq(r.summary.noop,1,"show each confirms a photo that needs no change")
+ eq(r.photos[1].directWrites,nil,"show each does not write a photo that needs no change")
+ eq(report(r).displayChecks.shown,1,"show each still shows a photo that needs no change")
+
+ local refused=false
+ r=run{module="library",direct=true,options={adjustedPhotoAction="skip",photoDisplayMode="openEachPhoto"},photos={{},{}},
+  writeAccessStatus=function(name)if name=="Batch Auto Straighten" and not refused then refused=true;return "aborted" end end}
+ eq(r.summary.fail,1,"show each: a save that never started needs review")
+ eq(r.summary.applied,1,"show each: the batch goes on after a save that never started")
+ eq(report(r).displayChecks.shown,1,"show each: only the saved photo is shown")
+
+ -- A photo the Library save cannot handle still goes through Develop, with
+ -- the bounded retries, and the run report keeps the timing of its writes.
+ r=run{n=1,clockStep=0.05,startAngle=2,options={adjustedPhotoAction="reset",photoDisplayMode="openEachPhoto"},
+  dropReset=function(n)return n==1 end}
+ eq(r.photos[1].directWrites,nil,"a photo that cannot be saved in Library uses Develop")
+ eq(r.resets,2,"Develop still sends an ignored reset again")
+ eq(r.summary.applied,1,"the Develop path still completes the photo")
+ local check=report(r).resetChecks[1]
+ ok(type(check.timing.sinceDevelop)=="number","the run report records the time since Develop opened the photo")
+ eq(check.timing.toolSelected,true,"the run report records that the Crop tool had to be selected")
 end
 
 -- Explicit photo-display choice must control the real application path.
 do
  local r=run{n=2,module="library",direct=true,options={adjustedPhotoAction="skip",photoDisplayMode="openEachPhoto"}}
  eq(r.summary.applied,2,"open-each mode completes eligible photos")
- eq(#r.setValues,2,"open-each mode uses native angle controller")
- for _,p in ipairs(r.photos)do eq(p.directWrites,nil,"open-each mode never writes direct crop")end
+ eq(#r.setValues,0,"open-each mode saves eligible photos without the angle controller")
+ for _,p in ipairs(r.photos)do eq(p.directWrites,1,"open-each mode saves each eligible photo once")end
  ok(#r.setSelectedEvents>0,"open-each mode selects individual photos")
  eq(r.prefs.runOptions.photoDisplayMode,"openEachPhoto","photo display choice persists")
  local P=dofile(plugin.."/RunPolicy.lua")
@@ -3546,7 +3989,11 @@ for _,magnitude in ipairs({.01,.02,.049,.05,.051}) do
    ok(math.abs(r.photos[1].savedAngle-(saved and angle or 0))<1e-9,"tiny camera persisted")
    eq(r.photos[1].pickStatus,saved and 1 or 0,"tiny camera completion mark")
    eq(r.checkpoint.record.state,saved and "clear" or "pending","tiny camera checkpoint")
-   eq(#r.setValues,failure=="delayed" and 1 or 2,"tiny camera bounded retry")
+   if failure=="all" then
+    ok(#r.setValues>1 and #r.setValues<=4,"tiny camera bounded retry")
+   else
+    eq(#r.setValues,failure=="delayed" and 1 or 2,"tiny camera retries only until saved")
+   end
   end
  end
 end
@@ -3658,8 +4105,10 @@ for _,direct in ipairs({false,true}) do
   eq(r.checkpoint.record.state,"pending","readback exception retains pending")
   eq(r.summary.unprocessed,1,"readback exception stops later photo")
   eq(r.photos[1].pickStatus,0,"readback exception no success mark")
-  local texts={};collectText(r.resultInfo.contents,texts)
-  ok(table.concat(texts,"\n"):find("unique_readback_failure",1,true),"readback cause reaches actual UI")
+  local texts,tips={},{};collectText(r.resultInfo.contents,texts);collectText(r.resultInfo.contents,tips,"tooltip")
+  ok(not table.concat(texts,"\n"):find("unique_readback_failure",1,true),"readback cause stays out of the visible table")
+  ok(table.concat(tips,"\n"):find("診断情報：apply_unconfirmed: ",1,true)
+    and table.concat(tips,"\n"):find("unique_readback_failure",1,true),"readback cause reaches the Details tooltip")
 end
 for _,throws in ipairs({false,true}) do
   local r=run{n=3,tempThrows=throws,tempMissing=not throws}

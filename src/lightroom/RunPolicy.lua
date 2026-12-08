@@ -17,7 +17,7 @@ function P.defaults(prefs)
     angleLimitsLinked = true,
     overLimitAction = "review",
     adjustedPhotoAction = "skip",
-    tiltSource = "inCameraData",
+    tiltSource = "imageAnalysis",
     photoDisplayMode = "minimizeSwitching",
     processedQuickCollectionAction = "keep",
     processedFlagAction = "keep",

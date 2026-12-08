@@ -34,6 +34,17 @@ return function(n, prefs)
     props:addObserver("maxLeftAngle", angleChanged)
     props:addObserver("maxRightAngle", angleChanged)
     updateLinkTip()
+    -- Say before the batch starts whether it can wait for an answer partway.
+    local function updatePauseNote()
+      local camera, review = props.tiltSource == "inCameraData", props.overLimitAction == "review"
+      props.pauseNote = (camera and review and LOC("$$$/BatchAutoStraighten/PauseCameraOrLimit=A prompt appears during processing when a photo's recorded camera level cannot be used or a correction exceeds a limit."))
+        or (camera and LOC("$$$/BatchAutoStraighten/PauseCamera=A prompt appears during processing when a photo's recorded camera level cannot be used."))
+        or (review and LOC("$$$/BatchAutoStraighten/PauseLimit=A prompt appears during processing when a correction exceeds a limit."))
+        or ""
+    end
+    props:addObserver("tiltSource", updatePauseNote)
+    props:addObserver("overLimitAction", updatePauseNote)
+    updatePauseNote()
     local function toggleAngleLink()
       if props.angleLimitsLinked then
         props.angleLimitsLinked = false
@@ -113,6 +124,7 @@ return function(n, prefs)
           end}}},
         f:row {spacing=8,text(LOC("$$$/BatchAutoStraighten/Text086=Over the limit"),128),popup("overLimitAction",{item(LOC("$$$/BatchAutoStraighten/Text087=Review First"),"review"),item(LOC("$$$/BatchAutoStraighten/Text005=Skip"),"skip")},300,
           LOC("$$$/BatchAutoStraighten/OverLimitTip=Review or skip a correction when its final angle exceeds either limit."))},
+        f:row {spacing=8,f:spacer {width=128},f:static_text {width=390,height_in_lines=2,title=bind("pauseNote")}},
         f:row {spacing=8,text(LOC("$$$/BatchAutoStraighten/Text088=Adjusted photos"),128),popup("adjustedPhotoAction",{item(LOC("$$$/BatchAutoStraighten/Text089=Reset and Straighten"),"reset"),item(LOC("$$$/BatchAutoStraighten/Text005=Skip"),"skip")},300,
           LOC("$$$/BatchAutoStraighten/ExistingAngleTip=Applies to photos with a nonzero Crop & Straighten angle. Other edits, including a crop with a zero angle, do not cause a photo to be skipped."))},
         f:static_text {width=500,height_in_lines=2,title=bind {key="adjustedPhotoAction",transform=function(value) return value=="reset" and LOC("$$$/BatchAutoStraighten/Text090=Applying a new angle also resets the crop.") or "" end}},
@@ -122,7 +134,7 @@ return function(n, prefs)
           f:radio_button {title=LOC("$$$/BatchAutoStraighten/MinimizeSwitching=Minimize view changes"),value=bind("photoDisplayMode"),checked_value="minimizeSwitching",
             tooltip=LOC("$$$/BatchAutoStraighten/DisplayNote=Keep view changes to a minimum. Lightroom may open Library or Develop when needed.")},
           f:radio_button {title=LOC("$$$/BatchAutoStraighten/OpenEachPhoto=Show each photo"),value=bind("photoDisplayMode"),checked_value="openEachPhoto",
-            tooltip=LOC("$$$/BatchAutoStraighten/OpenEachPhotoTip=Show each photo in the Develop module while processing it.")},
+            tooltip=LOC("$$$/BatchAutoStraighten/OpenEachPhotoTip=Show each processed photo in the Develop module. Skipped photos are not shown, though photos saved through Develop, such as mirrored photos, can be.")},
         },
       },
       marks(LOC("$$$/BatchAutoStraighten/Text091=Processed Photos"),"processedQuickCollectionAction","processedFlagAction","processedColorLabelAction"),

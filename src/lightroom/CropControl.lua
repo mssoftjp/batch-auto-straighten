@@ -6,8 +6,9 @@ local LrTasks = import "LrTasks"
 local HorizonMath = dofile(_PLUGIN.path .. "/HorizonMath.lua")
 
 local M = {}
-M.timing = {library=8, develop=8, readback=5, stable=0.25, retryDelay=0.35}
+M.timing = {library=8, develop=8, readback=5, stable=0.25, retryDelay=0.35, retryMargin=1}
 local Timing = M.timing
+M.MAX_WRITE_ATTEMPTS = 4
 
 local function samePhotoSeq(a, b)
   if a == nil or b == nil then
@@ -111,6 +112,28 @@ function M.enterDevelop(catalog, photo)
   end)
 end
 
+-- Lightroom crops before it mirrors a photo, so the same angle turns a
+-- mirrored photo the other way on screen. The slider still shows -CropAngle.
+local MIRRORED = {BA=true, CB=true, DC=true, AD=true}
+function M.mirrored(settings)
+  return MIRRORED[settings.orientation] == true
+end
+
+-- The angle a correction starts from. Develop's Straighten slider can still
+-- show the previously loaded photo, so use the catalog angle, which
+-- enterDevelopCrop has already seen the slider agree with.
+function M.startAngle(photo)
+  return -(M.snapshotDevelop(photo).CropAngle or 0)
+end
+
+local function sliderShowsPhoto(photo)
+  local ui = M.readStraighten()
+  if not HorizonMath.isFiniteNumber(ui) then return false end
+  return math.abs(ui + (M.snapshotDevelop(photo).CropAngle or 0)) <= HorizonMath.VALUE_EPS
+end
+
+-- Returns ready, whether the slider first had to catch up with the photo, and
+-- whether the Crop tool had to be selected.
 function M.enterDevelopCrop(catalog, photo)
   if M.currentModule() ~= "develop" then
     LrApplicationView.switchToModule("develop")
@@ -127,34 +150,72 @@ function M.enterDevelopCrop(catalog, photo)
   if not developOwned(catalog, photo) then
     return false
   end
-  if readSelectedTool() ~= "crop" then
+  local toolSelected = readSelectedTool() ~= "crop"
+  if toolSelected then
     LrDevelopController.selectTool("crop")
   end
-  return M.waitUntil(Timing.develop, function()
-    return M.developCropOwned(catalog, photo) and HorizonMath.isFiniteNumber(M.readStraighten())
+  local sliderLagged = false
+  local ready = M.waitUntil(Timing.develop, function()
+    if not M.developCropOwned(catalog, photo) then return false end
+    if sliderShowsPhoto(photo) then return true end
+    sliderLagged = true
+    return false
   end)
+  return ready, sliderLagged, toolSelected
 end
 
 function M.snapshotDevelop(photo)
   return HorizonMath.normalizeDevelopSettings(photo:getDevelopSettings() or {})
 end
 
-function M.waitReadback(catalog, photo, target, eps, before, isCanceled, retryWrite, canRetry)
+local CROP_KEYS = {"CropAngle", "CropLeft", "CropTop", "CropRight", "CropBottom", "CropConstrainAspectRatio"}
+
+-- retryWrite(inTime) repeats the write. It returns true once written, false
+-- when the photo or its ownership changed, and "late" when inTime() fails
+-- after its own checks. uiBefore is the slider value read just before the
+-- first write.
+function M.waitReadback(catalog, photo, target, eps, before, isCanceled, retryWrite, canRetry, uiBefore)
   if not HorizonMath.isFiniteNumber(eps) then
     eps = HorizonMath.READBACK_EPS
   end
   local deadline = LrDate.currentTime() + Timing.readback
   local observed = {}
   local stableSince, stableSamples, previous = nil, 0, nil
+  before = before and HorizonMath.withCropDefaults(before)
   local baseline = before and HorizonMath.isFiniteNumber(before.CropAngle) and -before.CropAngle or nil
   -- Never let the unchanged baseline satisfy a requested correction, even
   -- when the correction is smaller than the usual SDK readback tolerance.
   if HorizonMath.isFiniteNumber(baseline) and math.abs(target-baseline)>1e-6 then
     eps=math.min(eps,math.abs(target-baseline)/2)
   end
+  -- Retry only while the photo is still exactly as it was before the write.
+  -- The slider of an ignored write can briefly show the value just sent and
+  -- then the old value again. Any other slider value or crop change, even a
+  -- brief one, ends retries; a retry is sent only once the old value is back.
+  local untouched = retryWrite ~= nil and uiBefore ~= nil and before ~= nil
+  local samples = 0
+  observed.uiBefore, observed.baseline = uiBefore, baseline
+  -- Recorded only: the first reason repeating the write stopped being allowed.
+  local function endRetries(why, detail)
+    if not untouched then return end
+    untouched = false
+    detail = detail or {}
+    detail.why, detail.sample = why, samples
+    observed.retryEnd = detail
+  end
+  local function changedCropKey(settings)
+    settings = HorizonMath.withCropDefaults(settings)
+    for _, key in ipairs(CROP_KEYS) do
+      if settings[key] ~= before[key] then return key, settings[key] end
+    end
+  end
+  local function leavesConfirmationTime()
+    return LrDate.currentTime() + Timing.retryMargin <= deadline
+  end
+  observed.writeAttempts = 1
   local retryAfter = LrDate.currentTime() + Timing.retryDelay
-  local retried = false
   while LrDate.currentTime() < deadline do
+    samples = samples + 1
     if isCanceled and isCanceled() then return false, "canceled", observed end
     if M.currentModule() ~= "develop" then
       return false, "module_changed", observed
@@ -192,23 +253,44 @@ function M.waitReadback(catalog, photo, target, eps, before, isCanceled, retryWr
     if before and not HorizonMath.nonCropSettingsEqual(before, observed.settings) then
       return false, "settings_changed_during_save", observed
     end
-    -- A newly selected Crop tool may report a readable value before it accepts
-    -- the first SDK write. Retry once only while both UI and saved values are
-    -- still the exact pre-write value. Never chase rounding or a changed value.
-    if retryWrite and (not canRetry or canRetry()) and not retried and HorizonMath.isFiniteNumber(baseline)
-      and math.abs(target - baseline) > eps
-      and HorizonMath.isFiniteNumber(value) and math.abs(value - baseline) <= eps
-      and HorizonMath.isFiniteNumber(observed.saved) and math.abs(observed.saved - baseline) <= eps
-      and LrDate.currentTime() >= retryAfter
+    local atStart = untouched and value == uiBefore
+    if untouched and not atStart then
+      if HorizonMath.isFiniteNumber(value) and math.abs(value - target) <= eps then
+        observed.echo = observed.echo or {at=samples}
+      else
+        endRetries("ui", {ui=value})
+      end
+    elseif atStart and observed.echo and not observed.echo.back then
+      observed.echo.back = samples
+    end
+    if untouched then
+      local key, now = changedCropKey(observed.settings)
+      if key then endRetries("crop", {key=key, before=before[key], now=now}) end
+    end
+    -- Lightroom can ignore Develop writes for a while after a photo opens,
+    -- though the Crop tool already reads back a value. resetCrop and setValue
+    -- are absolute, so repeating an untouched write cannot compound it.
+    -- Attempts start about 0, 0.35, 1.05 and 2.45 s in; each later attempt
+    -- leaves Timing.retryMargin to confirm it.
+    local now = untouched and atStart and observed.writeAttempts < M.MAX_WRITE_ATTEMPTS
+      and HorizonMath.isFiniteNumber(baseline) and math.abs(target - baseline) > eps
+      and LrDate.currentTime()
+    if now and now >= retryAfter and now + Timing.retryMargin <= deadline
+      and (not canRetry or canRetry())
     then
-      local retryOk, retryResult = LrTasks.pcall(retryWrite)
-      if not retryOk or retryResult ~= true then
-        observed.writeAttempts = 2
+      local retryOk, retryResult = LrTasks.pcall(function() return retryWrite(leavesConfirmationTime) end)
+      if not retryOk or retryResult == false then
+        observed.writeAttempts = observed.writeAttempts + 1
         return false, "write_retry_failed", observed
       end
-      retried = true
-      observed.writeAttempts = 2
-      stableSince, stableSamples, previous = nil, 0, nil
+      if retryResult == true then
+        observed.writeAttempts = observed.writeAttempts + 1
+        retryAfter = now + Timing.retryDelay * 2 ^ (observed.writeAttempts - 1)
+        stableSince, stableSamples, previous = nil, 0, nil
+      else
+        -- The retry's own checks ran into the confirmation margin.
+        endRetries("late")
+      end
     end
     if HorizonMath.isFiniteNumber(value) and math.abs(value - target) <= eps
       and HorizonMath.isFiniteNumber(observed.saved) and math.abs(observed.saved - target) <= eps

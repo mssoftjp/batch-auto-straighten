@@ -88,6 +88,7 @@ local function test(mode, withPreview)
   local image = shown.contents[2]
   if withPreview then
     assert(image.kind == 'picture' and image.value == '/preview.png')
+    assert(image.place_horizontal == 0.5, 'a preview narrower than the dialog, such as a portrait photo, is centered')
   else
     assert(image.kind == 'catalog_photo' and image.photo == photo)
   end

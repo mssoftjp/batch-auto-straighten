@@ -46,6 +46,13 @@ local function same(a,b)
   for k in pairs(b) do if a[k]==nil then return false end end
   return true
 end
+-- Lightroom leaves the aspect lock out while it is on and writes it later, so
+-- comparisons treat an absent lock as on. Restoration still needs a recorded one.
+local function withDefaultLock(crop)
+  local out={};for k,v in pairs(crop) do out[k]=v end
+  if out.CropConstrainAspectRatio==nil then out.CropConstrainAspectRatio=true end
+  return out
+end
 local function decode(raw, schema)
   if not raw or #raw>LIMIT then return nil end
   local envelope,pos,err=json.decode(raw)
@@ -163,14 +170,14 @@ function M.open(catalog)
   function self:classify(settings)
     local r=self.record
     if not r or r.state=='clear' then return 'clear' end
-    local crop=M.crop(settings);local fingerprint=M.fingerprint(settings)
-    if fingerprint==r.fingerprint and same(crop,r.before) then return 'unchanged' end
-    if r.state=='complete' and fingerprint==r.afterFingerprint and same(crop,r.after) then return 'applied' end
+    local crop=withDefaultLock(M.crop(settings));local fingerprint=M.fingerprint(settings)
+    if fingerprint==r.fingerprint and same(crop,withDefaultLock(r.before)) then return 'unchanged' end
+    if r.state=='complete' and fingerprint==r.afterFingerprint and same(crop,withDefaultLock(r.after)) then return 'applied' end
     if fingerprint~=r.fingerprint then return 'changed' end
     if r.frame then
       local expected={};for k,v in pairs(r.before) do expected[k]=v end
       for k,v in pairs(r.frame) do expected[k]=v end
-      if same(crop,expected) then return 'applied' end
+      if same(crop,withDefaultLock(expected)) then return 'applied' end
     end
     if r.reset then
       local expected={};for k,v in pairs(r.reset) do expected[k]=v end

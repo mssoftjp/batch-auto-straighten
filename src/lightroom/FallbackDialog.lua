@@ -49,36 +49,49 @@ return function(filename, photo, reason, options)
       },
     }
 
+    -- Lightroom builds a view from its table at once, so every row is added
+    -- before f:column is called.
+    local rows = {
+      spacing = f:control_spacing(),
+      f:static_text {
+        title = filename,
+        font = "<system/bold>",
+      },
+      f:catalog_photo {
+        photo = photo,
+        width = 640,
+        height = 400,
+        frame_width = 1,
+      },
+      f:static_text {
+        width = 640,
+        title = reasons[reason] or LOC("$$$/BatchAutoStraighten/CameraLevelUnreadable=No readable recorded camera level"),
+      },
+      f:static_text {
+        width = 640,
+        height_in_lines = 2,
+        title = LOC("$$$/BatchAutoStraighten/FallbackNote=Use image analysis to estimate the tilt from the image, or skip this photo."),
+      },
+    }
+    -- A skipped reference leaves its same-name photos unmatched, so say so
+    -- only when this photo is one.
+    if options.hasMatchingPhotos then
+      rows[#rows + 1] = f:static_text {
+        width = 640,
+        height_in_lines = 2,
+        title = LOC("$$$/BatchAutoStraighten/FallbackMatchingNote=Photos with the same name use this photo's angle. If you skip it, they are skipped too."),
+      }
+    end
+    rows[#rows + 1] = f:static_text {
+      width = 640,
+      height_in_lines = 2,
+      title = LOC("$$$/BatchAutoStraighten/FallbackRemainingNote=All Remaining includes this photo and later photos whose recorded camera level cannot be used. Photos with a usable recorded camera level continue normally."),
+    }
+
     local result = Dialogs.presentModalDialog {
       title = LOC("$$$/BatchAutoStraighten/FallbackTitle=Recorded Camera Level Unavailable"),
       resizable = true,
-      contents = f:column {
-        spacing = f:control_spacing(),
-        f:static_text {
-          title = filename,
-          font = "<system/bold>",
-        },
-        f:catalog_photo {
-          photo = photo,
-          width = 640,
-          height = 400,
-          frame_width = 1,
-        },
-        f:static_text {
-          width = 640,
-          title = reasons[reason] or LOC("$$$/BatchAutoStraighten/CameraLevelUnreadable=No readable recorded camera level"),
-        },
-        f:static_text {
-          width = 640,
-          height_in_lines = 2,
-          title = LOC("$$$/BatchAutoStraighten/FallbackNote=Use image analysis to estimate the tilt from the image, or skip this photo."),
-        },
-        f:static_text {
-          width = 640,
-          height_in_lines = 2,
-          title = LOC("$$$/BatchAutoStraighten/FallbackRemainingNote=All Remaining includes this photo and later photos whose recorded camera level cannot be used. Photos with a usable recorded camera level continue normally."),
-        },
-      },
+      contents = f:column(rows),
       accessoryView = actions,
       actionVerb = LOC("$$$/BatchAutoStraighten/Text005=Skip"),
       cancelVerb = "< exclude >",

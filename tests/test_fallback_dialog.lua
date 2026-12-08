@@ -7,14 +7,17 @@ local reasons = {
   incompatible_edits = 'Transform or lens distortion edits applied',
 }
 
-local function test(mode, reason)
+local function test(mode, reason, matching)
   local shown
   local f = {}
   for _, kind in ipairs({ 'catalog_photo', 'static_text', 'column', 'row', 'push_button', 'spacer' }) do
     local viewKind = kind
+    -- Like Lightroom, a view is built from its table once; rows added to the
+    -- view afterwards never appear, so the mock refuses them.
     f[kind] = function(_, args)
-      args.kind = viewKind
-      return args
+      local view = { kind = viewKind }
+      for key, value in pairs(args) do view[key] = value end
+      return setmetatable(view, { __newindex = function() error('a built view cannot be changed') end })
     end
   end
   f.control_spacing = function() return 8 end
@@ -62,7 +65,7 @@ local function test(mode, reason)
   local ask = chunk()
   local photo = { id = 'photo' }
   local canceled = mode == 'early_cancel'
-  local decision, err = ask('photo.NEF', photo, reason, { isCanceled = function() return canceled end })
+  local decision, err = ask('photo.NEF', photo, reason, { isCanceled = function() return canceled end, hasMatchingPhotos = matching })
 
   if mode == 'analyze' or mode == 'skip' or mode == 'analyze_all_remaining' or mode == 'skip_all_remaining' then
     assert(decision == mode and err == nil, mode)
@@ -95,6 +98,8 @@ local function test(mode, reason)
   text = table.concat(text, '\n')
   assert(text:find(reasons[reason] or reasons.camera_data_unavailable, 1, true), 'the reason is visible')
   assert(text:find('All Remaining', 1, true), 'the scope of All Remaining is visible')
+  -- Skipping a reference also skips its same-name photos; say so only then.
+  assert((text:find('If you skip it, they are skipped too.', 1, true) ~= nil) == (matching == true), 'matching note only for a reference')
 end
 
 local modes = { 'analyze', 'skip', 'stop', 'analyze_all_remaining', 'skip_all_remaining',
@@ -105,4 +110,5 @@ end
 test('analyze', 'camera_level_vertical')
 test('analyze', 'incompatible_edits')
 test('analyze', 'future_reason')
-print('PASS: native camera-data fallback dialog (13 scenarios)')
+test('skip', 'camera_data_unavailable', true)
+print('PASS: native camera-data fallback dialog (14 scenarios)')
