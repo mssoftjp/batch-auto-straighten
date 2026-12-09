@@ -95,7 +95,7 @@ When a correction exceeds the limit, choose **Review First** (default) to decide
 This applies to photos that already have a straighten angle other than 0°. A photo that is only cropped, with a 0° angle, is not skipped by this setting.
 
 - **Skip** (default): Leaves those photos as they are.
-- **Reset and Straighten**: Straightens them again. **This also removes any crop you set by hand on those photos.**
+- **Straighten Again**: Straightens them again. **This also resets any crop you set by hand on those photos.** Running it again on photos that are already level may still change the angle slightly.
 
 ### Photo Display and Marks
 
@@ -222,7 +222,7 @@ RAW + JPEGで撮影している場合、両方を同じ角度にそろえられ�
 すでに0°以外の補正角度が設定されている写真の扱いです。角度が0°のまま切り抜きだけを行った写真は、この設定ではスキップされません。
 
 - **スキップ**（初期値）: そのまま残します。
-- **リセットして補正**: 補正し直します。**その写真で手動で調整した切り抜き範囲も解除されます。**
+- **もう一度補正**: 改めて角度を補正します。**その写真で手動で設定した切り抜き範囲もリセットされます。** すでに水平な写真に再度実行した場合でも、角度がわずかに変わることがあります。
 
 ### 処理中の表示と目印
 

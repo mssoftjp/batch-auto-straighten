@@ -32,8 +32,8 @@ settings window.
 - Use Cancel before a batch starts, Stop Batch while it is running, and Done to
   dismiss results. Stopping keeps completed adjustments. Close dismisses an
   unresolved recovery notice without acknowledging or restoring anything.
-- Keep consequences next to the choice. Reset and Straighten has a visible note
-  explaining that it also resets the crop. Review keeps Skip as the default;
+- Keep consequences next to the choice. Straighten Again has a visible note
+  explaining that it also resets a crop set by hand. Review keeps Skip as the default;
   applying an angle beyond the limit requires an explicit action.
 - All Remaining covers the current correction and any later corrections over the
   limit in this batch. In the camera-level prompt, it covers this photo and later

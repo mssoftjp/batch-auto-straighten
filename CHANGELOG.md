@@ -4,8 +4,8 @@ This project follows [Semantic Versioning](https://semver.org/). User-visible ch
 
 ## 0.20.2 - Unreleased
 
-- In Minimize view changes, save photos rotated in quarter turns (portrait photos, for example) without opening Develop, as landscape photos already were. Lightroom sometimes ignores a crop reset sent through Develop, which could stop Reset and Straighten.
-- In Show each photo, save the crop and angle in Library first, as Minimize view changes does, and then show the result in Develop. Lightroom sometimes ignored a crop reset sent through Develop, which stopped Reset and Straighten partway through a batch. A straightened photo now gets one Batch Auto Straighten history step instead of Reset Crop and Crop Angle, and skipped photos are no longer opened in Develop, except some photos saved through Develop. If the crop or angle changes while a photo is shown, that photo is marked Needs review and the batch stops.
+- In Minimize view changes, save photos rotated in quarter turns (portrait photos, for example) without opening Develop, as landscape photos already were. Lightroom sometimes ignores a crop reset sent through Develop, which could stop a batch that straightens adjusted photos again.
+- In Show each photo, save the crop and angle in Library first, as Minimize view changes does, and then show the result in Develop. Lightroom sometimes ignored a crop reset sent through Develop, which stopped such a batch partway through. A straightened photo now gets one Batch Auto Straighten history step instead of Reset Crop and Crop Angle, and skipped photos are no longer opened in Develop, except some photos saved through Develop. If the crop or angle changes while a photo is shown, that photo is marked Needs review and the batch stops.
 - Photos that cannot be saved this way, such as mirrored photos or photos with Transform edits, still go through Develop. When Lightroom ignores a crop reset or angle there, send it up to four times instead of twice. It is sent again only when the photo is still exactly as it was before. The Straighten slider may briefly show the ignored value first.
 - Straighten mirrored (flipped) photos in the right direction with image analysis. They were turned the wrong way, which added to the tilt instead of removing it. The review preview now shows them turning the right way too.
 - Center the preview of a portrait photo in the review prompt instead of placing it at the left.
@@ -15,6 +15,7 @@ This project follows [Semantic Versioning](https://semver.org/). User-visible ch
 - Before a batch starts, say whether the chosen settings can bring up a prompt during processing. When a photo whose recorded camera level cannot be used is the reference for same-name photos, the prompt says that skipping it skips them too.
 - When Show Photo in the recovery dialog cannot select the photo because of the current folder, collection or filter, say so instead of reporting that the save could not be verified.
 - The recovery dialog no longer appears when the only difference is that Lightroom wrote the aspect ratio lock as on after leaving it unrecorded. Restore Crop and Angle still needs the recorded value.
+- Rename the Adjusted photos choice Reset and Straighten to Straighten Again. Its note and tooltip now say that a crop set by hand is reset. What it does is unchanged.
 - Image analysis only is now the default tilt estimation. A tilt estimation choice saved by an earlier version is kept.
 
 ## 0.20.0 - 2026-12-06
