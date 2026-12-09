@@ -107,6 +107,37 @@ def test_precommit_hook_blocks_allowlisted_credential_before_commit(tmp_path):
     assert 'harmless fake credential fixture' not in result.stderr + result.stdout
 
 
+def test_history_check_covers_branches_and_tags_but_not_tool_refs(tmp_path):
+    import shutil
+    import subprocess
+    import sys
+    root = Path(__file__).resolve().parents[1]
+    (tmp_path / 'scripts').mkdir()
+    for name in ('check-publication.py', 'release_privacy.py'):
+        shutil.copyfile(root / 'scripts' / name, tmp_path / 'scripts' / name)
+    files = ['.gitignore', 'scripts/check-publication.py', 'scripts/release_privacy.py', '.env.local']
+    (tmp_path / '.gitignore').write_text('\n'.join('!/' + name for name in files))
+    def git(*args):
+        return subprocess.run(['git', '-C', str(tmp_path), '-c', 'user.name=Fixture',
+                               '-c', 'user.email=contributors@localhost', *args], capture_output=True, text=True)
+    def check():
+        return subprocess.run([sys.executable, 'scripts/check-publication.py'], cwd=tmp_path, capture_output=True, text=True)
+    assert git('init', '-q').returncode == 0
+    assert git('add', '.').returncode == 0
+    assert git('commit', '-q', '-m', 'clean').returncode == 0
+    branch = git('branch', '--show-current').stdout.strip()
+    assert git('checkout', '-q', '--detach').returncode == 0
+    (tmp_path / '.env.local').write_text('harmless fake credential fixture')
+    assert git('add', '.env.local').returncode == 0
+    assert git('commit', '-q', '-m', 'checkpoint').returncode == 0
+    assert git('update-ref', 'refs/t3/checkpoint', 'HEAD').returncode == 0
+    assert git('checkout', '-q', branch).returncode == 0
+    assert check().returncode == 0, 'a local tool ref is never pushed'
+    assert git('tag', 'leak', 'refs/t3/checkpoint').returncode == 0
+    result = check()
+    assert result.returncode != 0 and 'not publishable' in result.stderr + result.stdout
+
+
 def test_only_small_demo_gifs_in_docs_media_may_be_binary():
     gif = b'GIF89a' + b'\0' * 64
     rules = b'/*\n!/.gitignore\n!/docs/\n'

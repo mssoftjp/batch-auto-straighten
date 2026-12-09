@@ -78,8 +78,10 @@ The GitHub packaging workflow is a manual test only: it has read-only repository
 permissions, labels its artifacts `UNSIGNED-TEST-ONLY` and never creates a
 Release. Pushing a tag does not build or publish an unsigned package.
 `scripts/check-publication.py --index` checks the staged public content; the
-default command also audits **all reachable history**. Resolve any findings in
-history before sharing it, regardless of this local release.
+default command also audits **the whole history of every branch, tag and HEAD**.
+Resolve any findings in history before sharing it, regardless of this local
+release. Local-only refs that tools keep, such as checkpoints and the stash, are
+not pushed and are not audited.
 
 ## Add a DMG from the completed ZIP
 

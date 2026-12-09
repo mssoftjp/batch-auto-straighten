@@ -16,6 +16,10 @@ MEDIA_DIR = 'docs/media'
 MEDIA_LIMIT = 10 * 1024 * 1024
 
 
+# Tools keep local-only refs, such as editor checkpoints and the stash; those are never pushed.
+PUBLISHABLE_REFS = ('--branches', '--tags', 'HEAD')
+
+
 def publishable_media(name, data):
     path = PurePosixPath(name)
     return (path.parent.as_posix() == MEDIA_DIR and path.suffix == '.gif'
@@ -101,14 +105,14 @@ def main():
     if not args.index:
         if git('status', '--porcelain', '--untracked-files=no').strip():
             errors.append('Tracked files have uncommitted changes')
-        # Inspect every reachable snapshot with the ignore rules committed alongside
+        # Inspect every publishable snapshot with the ignore rules committed alongside
         # it, so old notes cannot leak through tags or branches. This also permits
         # the publication rules to evolve without invalidating earlier snapshots.
-        for commit in git('rev-list', '--all').decode().splitlines():
+        for commit in git('rev-list', *PUBLISHABLE_REFS).decode().splitlines():
             names = git('ls-tree', '-r', '--name-only', commit).decode().splitlines()
             errors.extend(f'{commit[:12]}: {error}' for error in
                           inspect(names, lambda name: git('show', f'{commit}:{name}')))
-        emails = git('log', '--all', '--format=%ae%n%ce').decode().splitlines()
+        emails = git('log', *PUBLISHABLE_REFS, '--format=%ae%n%ce').decode().splitlines()
         if not all(public_email(email) for email in emails):
             errors.append('Git history contains a non-public commit email address')
     if errors:
