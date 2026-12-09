@@ -2,7 +2,7 @@
 
 This project follows [Semantic Versioning](https://semver.org/). User-visible changes are recorded here before a version tag is created.
 
-## 0.20.2 - Unreleased
+## 0.20.2 - 2026-12-09
 
 - In Minimize view changes, save photos rotated in quarter turns (portrait photos, for example) without opening Develop, as landscape photos already were. Lightroom sometimes ignores a crop reset sent through Develop, which could stop a batch that straightens adjusted photos again.
 - In Show each photo, save the crop and angle in Library first, as Minimize view changes does, and then show the result in Develop. Lightroom sometimes ignored a crop reset sent through Develop, which stopped such a batch partway through. A straightened photo now gets one Batch Auto Straighten history step instead of Reset Crop and Crop Angle, and skipped photos are no longer opened in Develop, except some photos saved through Develop. If the crop or angle changes while a photo is shown, that photo is marked Needs review and the batch stops.
